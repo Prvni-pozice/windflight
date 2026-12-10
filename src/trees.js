@@ -32,7 +32,10 @@ export class Forest {
     this.perCell = Math.floor(this.NEAR / ((Math.ceil(this.R / this.CELL) * 2 + 1) ** 2) * 1.35)
     this.towns = (region.towns || []).map(([lat, lon, , r]) => ({ ...terrain.fromLatLon(lat, lon), r: r + 50 }))
 
-    const { geo, mat } = buildTreeAssets(this.fp.tint)
+    // nad fotkou se strom barví podle snímku pod sebou (šedá textura × barva)
+    this.photo = !!terrain.photoRGB
+    this.snowLine = region.snowLine ?? Infinity
+    const { geo, mat } = buildTreeAssets(this.photo ? 0xffffff : this.fp.tint, this.photo)
     // blízká HUSTÁ vrstva: instance se přeskládají, když kamera opustí buňku
     this.near = new THREE.InstancedMesh(geo, mat, this.NEAR)
     this.near.frustumCulled = false
@@ -40,7 +43,7 @@ export class Forest {
     scene.add(this.near)
     this._lastCell = null
     // dálková řídká vrstva (větší siluety, statická) — les je vidět i z výšky
-    this.far = buildFarLayer(scene, terrain, this.towns, L.far, this.fp)
+    this.far = buildFarLayer(scene, terrain, this.towns, L.far, this.fp, this)
   }
 
   /** Uvolnit les (přepnutí kvality za běhu). */
@@ -53,6 +56,18 @@ export class Forest {
       m.material.dispose()
     }
     this.near = this.far = null
+  }
+
+  /** Barva stromu: podle fotky pod ním (ať les drží tón snímku), nad
+   *  sněhovou čarou ojíněná; bez fotky původní smrková paleta. */
+  tint(out, x, z, h, rr, rs) {
+    if (!this.photo) return treeTint(out, rr, rs)
+    this.terrain.photoAt(x, z, out)
+    // fotka lesa je tmavá — koruny v 3D mají být o něco světlejší než stín pod nimi
+    const k = 2.6 + rs * 1.0
+    out.setRGB(Math.min(1.2, out.r * k + 0.012), Math.min(1.2, out.g * k + 0.02), Math.min(1.2, out.b * k + 0.012))
+    if (h > this.snowLine) out.lerp(_snow, 0.35 + rr * 0.35)
+    return out
   }
 
   update(camX, camZ) {
@@ -95,7 +110,7 @@ export class Forest {
           sc.set(s, s * (0.9 + rr * 0.3), s)
           m.compose(_v.set(x, h - 1, z), q, sc)
           this.near.setMatrixAt(i, m)
-          this.near.setColorAt(i, treeTint(_c, rr, rs))
+          this.near.setColorAt(i, this.tint(_c, x, z, h, rr, rs))
           i++
         }
       }
@@ -108,6 +123,7 @@ export class Forest {
 
 const _v = new THREE.Vector3()
 const _c = new THREE.Color()
+const _snow = new THREE.Color(1.5, 1.55, 1.62)
 
 /** Barevná variace lesa: smrky od modrozelené po žlutozelenou, sem tam
  *  světlý listnáč — jednolitá plocha se rozpadne na jednotlivé koruny. */
@@ -116,7 +132,7 @@ function treeTint(out, rr, rs) {
   return out.setRGB(0.86 + rr * 0.3, 0.96 + rs * 0.14, 0.82 + (1 - rr) * 0.24)
 }
 
-function buildTreeAssets(tint = 0xd6e0cd) {
+function buildTreeAssets(tint = 0xd6e0cd, gray = false) {
   const rng = mulberry32(4242)
   // textura smrku: tmavý jehlan s roztřepenými patry
   const c = document.createElement('canvas')
@@ -129,7 +145,10 @@ function buildTreeAssets(tint = 0xd6e0cd) {
     // Smrk je tmavý, ale ne černý — z letu se les jinak čte jako pepř.
     // Spodní patra do stínu, horní k slunci.
     const g = 92 + rng() * 34 - layer * 4
-    ctx.fillStyle = `rgb(${34 + layer * 3}, ${g | 0}, ${44 + layer * 2})`
+    // gray: jen světlost pater — barvu dodá fotka přes instanceColor
+    ctx.fillStyle = gray
+      ? `rgb(${(g + 70) | 0}, ${(g + 76) | 0}, ${(g + 66) | 0})`
+      : `rgb(${34 + layer * 3}, ${g | 0}, ${44 + layer * 2})`
     ctx.beginPath()
     ctx.moveTo(32, y - 14)
     for (let k = -4; k <= 4; k++) {
@@ -159,9 +178,9 @@ function buildTreeAssets(tint = 0xd6e0cd) {
 }
 
 // dálková vrstva: řídší, větší siluety po celé mapě
-function buildFarLayer(scene, terrain, towns, COUNT, fp) {
+function buildFarLayer(scene, terrain, towns, COUNT, fp, forest) {
   const rng = mulberry32(989898)
-  const { geo, mat } = buildTreeAssets(fp.tint)
+  const { geo, mat } = buildTreeAssets(forest.photo ? 0xffffff : fp.tint, forest.photo)
   const mesh = new THREE.InstancedMesh(geo, mat, COUNT)
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
@@ -189,7 +208,7 @@ function buildFarLayer(scene, terrain, towns, COUNT, fp) {
     sc.set(s, s, s)
     m.compose(new THREE.Vector3(x, h - 1, z), q, sc)
     mesh.setMatrixAt(i, m)
-    mesh.setColorAt(i, treeTint(_c, rng(), rng()))
+    mesh.setColorAt(i, forest.tint(_c, x, z, h, rng(), rng()))
     i++
   }
   mesh.count = i

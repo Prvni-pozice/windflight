@@ -11,12 +11,13 @@ export async function loadWeather(LAT, LON) {
     cloudHigh: 0.25,       // vysoká oblačnost (cirry)
     precip: 0,             // srážky mm/h → dešťové clony
     temp: 18,
+    snowLine: null,
     label: 'záložní scénář (API nedostupné)',
   }
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}` +
-      '&current=temperature_2m,cloud_cover,cloud_cover_high,precipitation,wind_speed_10m,wind_direction_10m' +
-      '&hourly=wind_speed_850hPa,wind_direction_850hPa&forecast_hours=1&wind_speed_unit=ms&timezone=auto'
+      '&current=temperature_2m,cloud_cover,cloud_cover_high,precipitation,wind_speed_10m,wind_direction_10m,snow_depth' +
+      '&hourly=wind_speed_850hPa,wind_direction_850hPa,freezing_level_height&forecast_hours=1&wind_speed_unit=ms&timezone=auto'
     const r = await fetch(url, { signal: AbortSignal.timeout(6000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const d = await r.json()
@@ -32,6 +33,7 @@ export async function loadWeather(LAT, LON) {
       cloudHigh: (cur.cloud_cover_high ?? 0) / 100,
       precip: cur.precipitation ?? 0,
       temp: cur.temperature_2m ?? 15,
+      snowLine: snowLine(cur.snow_depth, d.hourly?.freezing_level_height?.[0], d.elevation),
       label: `živé počasí ${new Date().toLocaleDateString('cs-CZ')}`,
     })
   } catch {
@@ -39,7 +41,19 @@ export async function loadWeather(LAT, LON) {
   }
 }
 
-/** Ladicí přepisy počasí v URL (jako `?cas=`): `?mraky=70&cirry=80&dest=2&vitr=6`.
+/**
+ * Odkud výš leží sníh (m n. m.), nebo null. Model dává sněhovou pokrývku
+ * jen pro výšku své buňky: leží-li tam, je čára pod ní; jinak se v zimních
+ * měsících bere kus pod nulovou izotermou (výš napadlo, i když dole taje).
+ */
+export function snowLine(depthM, freezingM, cellElevM, month = new Date().getMonth()) {
+  if (depthM > 0.03) return Math.round((cellElevM ?? 0) - 150)
+  const winter = month >= 10 || month <= 3
+  if (winter && Number.isFinite(freezingM)) return Math.round(Math.max((cellElevM ?? 0) + 100, freezingM - 150))
+  return null
+}
+
+/** Ladicí přepisy počasí v URL (jako `?cas=`): `?mraky=70&cirry=80&dest=2&vitr=6&snih=900`.
  *  Bez nich se nic nemění — hraje se na skutečné počasí. */
 function applyUrlOverrides(w) {
   if (typeof location === 'undefined') return w
@@ -49,6 +63,7 @@ function applyUrlOverrides(w) {
   const cirry = num('cirry'); if (cirry != null) w.cloudHigh = Math.min(1, cirry / 100)
   const dest = num('dest'); if (dest != null) w.precip = dest
   const vitr = num('vitr'); if (vitr != null) w.windSpeed = vitr
+  const snih = num('snih'); if (snih != null) w.snowLine = snih > 0 ? snih : null // ?snih=0 = bez sněhu
   return w
 }
 

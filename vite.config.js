@@ -6,33 +6,25 @@ import { fileURLToPath } from 'node:url'
 
 // Sdílená logika s Vercel funkcemi — jeden zdroj pravdy pro token, týdny,
 // žebříčky i duchy. Lokálně se liší jen úložiště (soubory místo KV).
-import { handleScores, handleGhost } from './api/_lib.js'
+import { handleScores, handleGhost, handleShare } from './api/_lib.js'
 
 // Lokální podpisový klíč platí v rámci běhu serveru (restart = nová sada
 // tokenů; pro testovací VPS dostačuje).
 const SIGN_SECRET = crypto.randomBytes(32).toString('hex')
 
-// ── Lokální store (data/, gitignored) ────────────────────────────────
+// ── Lokální store (data/, gitignored): jeden soubor na klíč ──────────
 const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data')
-const DATA_FILE = path.join(DATA_DIR, 'scores.json')
-const ghostFile = id => path.join(DATA_DIR, 'ghosts', `${id}.json`) // id je vždy 12 hex znaků
+// klíče jsou jen z písmen, číslic, dvojtečky a pomlčky (viz normTask / id výzvy)
+const fileOf = key => path.join(DATA_DIR, (key || 'legacy').replace(/[^a-z0-9_-]/gi, '_') + '.json')
 
 const io = {
   secret: SIGN_SECRET,
-  load() {
-    const empty = { scores: [] }
-    try { return { ...empty, ...JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) } } catch { return empty }
+  get(key) {
+    try { return JSON.parse(fs.readFileSync(fileOf(key), 'utf8')) } catch { return null }
   },
-  save(d) {
+  set(key, obj) { // expirace se lokálně neřeší
     fs.mkdirSync(DATA_DIR, { recursive: true })
-    fs.writeFileSync(DATA_FILE, JSON.stringify(d))
-  },
-  getGhost(id) {
-    try { return JSON.parse(fs.readFileSync(ghostFile(id), 'utf8')) } catch { return null }
-  },
-  putGhost(id, obj) {
-    fs.mkdirSync(path.dirname(ghostFile(id)), { recursive: true })
-    fs.writeFileSync(ghostFile(id), JSON.stringify(obj))
+    fs.writeFileSync(fileOf(key), JSON.stringify(obj))
   },
 }
 
@@ -47,7 +39,7 @@ function rateLimited(ip) {
 
 function collectBody(req, cb) {
   let body = ''
-  req.on('data', c => { body += c; if (body.length > 300_000) req.destroy() }) // duch má až ~220 kB
+  req.on('data', c => { body += c; if (body.length > 600_000) req.destroy() }) // duch ~220 kB + karta ~260 kB
   req.on('end', () => {
     try { cb(JSON.parse(body)) } catch { cb(null) }
   })
@@ -55,12 +47,26 @@ function collectBody(req, cb) {
 
 function apiMiddleware(req, res, next) {
   const u = new URL(req.url, 'http://x')
+  const query = Object.fromEntries(u.searchParams)
+  // /v/<id výzvy> a /o/<id obce> — stránka s náhledem odkazu (na Vercelu přes vercel.json)
+  const share = /^\/(v|o)\/([a-z0-9]+)$/i.exec(u.pathname)
+  if (share || u.pathname === '/api/share') {
+    const q = share ? { ...query, [share[1]]: share[2] } : query
+    return handleShare({ query: q }, io, `http://${req.headers.host}`).then(out => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.statusCode = out.status
+      res.end(out.html)
+    })
+  }
   const handle = u.pathname === '/api/scores' ? handleScores
     : u.pathname === '/api/ghost' ? handleGhost : null
   if (!handle) return next()
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  const reply = out => { res.statusCode = out.status; res.end(JSON.stringify(out.body)) }
-  const query = Object.fromEntries(u.searchParams)
+  const reply = out => {
+    res.statusCode = out.status
+    if (out.jpeg) { res.setHeader('Content-Type', 'image/jpeg'); return res.end(out.jpeg) }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.end(JSON.stringify(out.body))
+  }
   if (req.method !== 'POST') return handle({ method: req.method, query }, io).then(reply)
   if (rateLimited(req.socket.remoteAddress || '?')) {
     return reply({ status: 429, body: { error: 'Příliš mnoho pokusů, zkus to za chvíli.' } })

@@ -34,8 +34,14 @@ export async function requestSession() {
 }
 
 // ms = čas letu; server jej ověří proti tokenu.
-export function submitScore(name, ms, token, task) {
-  return api('/api/scores', post({ name, ms, token, task }))
+// place = jméno obce (jen u tratí nad obcí — do tabulky obcí)
+export function submitScore(name, ms, token, task, place) {
+  return api('/api/scores', post({ name, ms, token, task, place }))
+}
+
+/** Tabulka obcí: kde se nalétalo nejvíc a kdo je králem. */
+export function fetchObce() {
+  return api('/api/scores?obce=1')
 }
 
 /** Uloží ducha doletěného kola, vrátí id výzvy. */

@@ -1,0 +1,14 @@
+{
+  "name": "Brno",
+  "lon0": 16.359364412498064,
+  "lon1": 16.84063558750194,
+  "lat0": 49.069822381391646,
+  "lat1": 49.350177618608356,
+  "widthM": 35000,
+  "heightM": 31000,
+  "gw": 640,
+  "gh": 576,
+  "hmin": 179,
+  "hmax": 590,
+  "source": "Terrarium (Mapzen / AWS Open Data), zoom 11, řádky od severu"
+}

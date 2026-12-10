@@ -1,10 +1,13 @@
 // ui.js — overlaye (menu / cíl / náraz / žebříček / pilotní průkaz) + letový
 // HUD (čas, rychlost, výška, variometr, brány). Jména jen přes textContent.
-import { fetchBoard, submitScore, requestSession, getSavedName, saveName } from './leaderboard.js'
-import { REGIONS, regionById, customRegion } from './regions.js'
+import { fetchBoard, fetchObce, submitScore, requestSession, getSavedName, saveName } from './leaderboard.js'
+import { REGIONS, regionById, placeRegion } from './regions.js'
 import { GLIDERS } from './glider.js'
+import { IMAGERY } from './geo.js'
+import { loadPlaces, searchPlaces, nearestPlace, distKm, MARK_ICON } from './places.js'
 import {
   BADGES, GLIDER_UNLOCK, profile, rankName, gliderUnlocked, selectedGlider, getBest, streakNow, dailyDoneToday,
+  hasStamp, stampCount,
 } from './profile.js'
 
 export function formatTime(ms) {
@@ -20,7 +23,8 @@ export function formatDelta(ms) {
 
 const $ = id => document.getElementById(id)
 const TASK_ORDER = ['sprint', 'daily', 'race']
-const SEARCH = '__search'
+// obrys mapy Česka v deníku (zeměpisné meze)
+const CZ_BOX = { lon0: 12.05, lon1: 18.9, lat0: 48.5, lat1: 51.1 }
 
 export class UI {
   constructor(o) {
@@ -48,11 +52,7 @@ export class UI {
     $('start-sub').textContent = `Větroněm ${this.region.title}`
     $('weather-line').textContent = o.weatherLabel
     this.weatherLabel = o.weatherLabel
-    const online = this.region.source === 'online'
-    $('attribution').textContent = online
-      ? 'Letecké snímky © ČÚZK · výšky Mapzen / AWS Terrain Tiles · počasí Open-Meteo'
-      : 'Terén Copernicus DEM · pokrytí ESA WorldCover · počasí Open-Meteo'
-    $('attrib').textContent = online ? 'Ortofoto © ČÚZK · výšky Mapzen/AWS' : ''
+    this._attribution()
 
     const on = (id, fn) => $(id).addEventListener('click', fn)
     on('start-btn', () => o.onStart())
@@ -69,6 +69,9 @@ export class UI {
     on('help-close', () => $('help-overlay').classList.add('hidden'))
     on('pilot-link', () => this.showPilot())
     on('pilot-close', () => $('pilot-overlay').classList.add('hidden'))
+    on('diary-link', () => this.showDiary())
+    on('diary-close', () => $('diary-overlay').classList.add('hidden'))
+    on('invite-link', () => o.onInvite())
     $('pilot-line').addEventListener('click', () => this.showPilot())
     // psaní do políček nesmí spouštět klávesy hry (R = restart, C = kokpit…)
     for (const inp of [this.nameInput, $('place-input'), $('share-url')]) {
@@ -121,65 +124,88 @@ export class UI {
     this.refreshMenu()
   }
 
-  // ── menu: mapa, kluzák, tratě ──────────────────────────────────────
-  _buildRegionSelect() {
-    const sel = $('region-sel')
-    const opt = (value, text) => {
-      const o = document.createElement('option')
-      o.value = value; o.textContent = text
-      sel.appendChild(o)
+  /** Uvedení zdrojů dat: v menu s odkazy na podmínky, za letu krátce v rohu. */
+  _attribution() {
+    const im = this.region.imagery || {}
+    const srcs = [...new Set([im.base, im.patch])].map(k => IMAGERY[k]).filter(Boolean)
+    const box = $('attribution')
+    box.replaceChildren()
+    const add = (text, href) => {
+      if (box.childNodes.length) box.append(' · ')
+      if (!href) { box.append(text); return }
+      const a = document.createElement('a')
+      a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text
+      box.append(a)
     }
-    for (const r of REGIONS) opt(r.id, `🗺 ${r.name}`)
-    if (this.region.custom) opt(this.region.id, `📍 ${this.region.name}`)
-    opt(SEARCH, '🔍 Jiné místo v Česku…')
-    sel.value = this.region.id
-    sel.addEventListener('change', () => {
-      if (sel.value === SEARCH) {
-        $('place-box').classList.remove('hidden')
-        $('place-input').focus()
-        return
+    for (const src of srcs) add(src.note, src.link)
+    add(this.region.source === 'online' ? 'výšky Mapzen / AWS Terrain Tiles' : 'terén Copernicus DEM, pokrytí ESA WorldCover')
+    if (this.region.source === 'online') {
+      add('obce GeoNames', 'https://www.geonames.org/')
+      add('místa © přispěvatelé OpenStreetMap', 'https://www.openstreetmap.org/copyright')
+    }
+    add('počasí Open-Meteo', 'https://open-meteo.com/')
+    $('attrib').textContent = srcs.map(x => x.note.replace(/ \(.*\)$/, '')).join(' · ')
+  }
+
+  // ── menu: obec / mapa, kluzák, tratě ───────────────────────────────
+  _buildRegionSelect() {
+    // předvolby jako štítky: nejdřív česká místa, Mont Blanc až na konci
+    const chips = $('region-chips')
+    const order = [...REGIONS.filter(r => r.source === 'online'), ...REGIONS.filter(r => r.source !== 'online')]
+    for (const r of order) {
+      const b = document.createElement('button')
+      b.textContent = r.name.split(' · ')[0]
+      b.title = r.name
+      b.classList.toggle('sel', r.id === this.region.id)
+      b.addEventListener('click', () => { if (r.id !== this.region.id) this.o.onRegion(r) })
+      chips.appendChild(b)
+    }
+    const input = $('place-input')
+    if (this.region.place) input.value = this.region.place.name
+    let seq = 0
+    input.addEventListener('input', async () => {
+      const my = ++seq
+      const q = input.value
+      const box = $('place-results')
+      if (q.trim().length < 2) { box.replaceChildren(); return }
+      let d
+      try { d = await loadPlaces() } catch { box.replaceChildren(this._muted('Seznam obcí se nepodařilo načíst')); return }
+      if (my !== seq) return // mezitím napsal další písmeno
+      const hits = searchPlaces(d, q)
+      box.replaceChildren()
+      if (!hits.length) { box.appendChild(this._muted('Takovou obec neznám — zkus jiný název')); return }
+      for (const h of hits) {
+        const b = document.createElement('button')
+        b.className = 'place-hit'
+        b.textContent = h.name + (h.near && h.near !== h.name ? ` (u města ${h.near})` : '') +
+          (h.pop ? ` · ${h.pop.toLocaleString('cs-CZ')} obyv.` : '')
+        b.addEventListener('click', () => this.o.onRegion(placeRegion(h)))
+        box.appendChild(b)
       }
-      const r = regionById(sel.value)
-      if (r && r.id !== this.region.id) this.o.onRegion(r)
     })
-    $('place-go').addEventListener('click', () => this._searchPlace())
-    $('place-input').addEventListener('keydown', e => { if (e.key === 'Enter') this._searchPlace() })
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { const first = document.querySelector('.place-hit'); if (first) first.click() }
+    })
     $('place-geo').addEventListener('click', () => {
       const box = $('place-results')
       if (!navigator.geolocation) { box.replaceChildren(this._muted('Prohlížeč polohu nenabízí')); return }
       box.replaceChildren(this._muted('Zjišťuji polohu…'))
       navigator.geolocation.getCurrentPosition(
-        p => this.o.onRegion(customRegion(p.coords.latitude, p.coords.longitude, 'Moje poloha')),
+        async p => {
+          try {
+            const d = await loadPlaces()
+            const near = nearestPlace(d, p.coords.latitude, p.coords.longitude)
+            if (distKm(p.coords.latitude, p.coords.longitude, near.lat, near.lon) > 25) {
+              box.replaceChildren(this._muted('Vypadá to, že jsi mimo Česko — vyber obec jménem'))
+              return
+            }
+            this.o.onRegion(placeRegion(near))
+          } catch { box.replaceChildren(this._muted('Seznam obcí se nepodařilo načíst')) }
+        },
         () => box.replaceChildren(this._muted('Polohu se nepodařilo zjistit (funguje jen přes HTTPS a s povolením)')),
         { timeout: 10000 },
       )
     })
-  }
-
-  /** Hledání obce / hory v Česku (Open-Meteo geocoding, bez klíče). */
-  async _searchPlace() {
-    const q = $('place-input').value.trim()
-    const box = $('place-results')
-    if (q.length < 2) return
-    box.replaceChildren(this._muted('Hledám…'))
-    try {
-      const url = 'https://geocoding-api.open-meteo.com/v1/search?count=6&language=cs&countryCode=CZ&name=' +
-        encodeURIComponent(q)
-      const r = await fetch(url, { signal: AbortSignal.timeout(8000) })
-      const hits = (await r.json()).results || []
-      box.replaceChildren()
-      if (!hits.length) { box.appendChild(this._muted('Nic nenalezeno — zkus název obce nebo hory')); return }
-      for (const h of hits) {
-        const b = document.createElement('button')
-        b.className = 'place-hit'
-        const where = [h.admin2, h.admin1].filter(Boolean).join(', ')
-        b.textContent = `${h.name}${where ? ' · ' + where : ''}${h.elevation ? ' · ' + Math.round(h.elevation) + ' m' : ''}`
-        b.addEventListener('click', () => this.o.onRegion(customRegion(h.latitude, h.longitude, h.name)))
-        box.appendChild(b)
-      }
-    } catch {
-      box.replaceChildren(this._muted('Hledání teď nejde, zkus to za chvíli'))
-    }
   }
 
   _buildGliderSelect() {
@@ -205,6 +231,12 @@ export class UI {
     for (const card of document.querySelectorAll('.task-card')) {
       const type = card.dataset.task
       const t = this.tasks[type]
+      // denní úkol je dnes nad jinou mapou → karta tam přepne
+      if (type === 'daily' && !t && this.o.dailyRegion) {
+        card.querySelector('small').textContent = `dnes: ${this.o.dailyRegion.name.split(' · ')[0]} →`
+        card.addEventListener('click', () => this.o.onDailyElsewhere())
+        continue
+      }
       card.classList.toggle('hidden', !t)
       if (!t) continue
       card.querySelector('small').textContent =
@@ -309,12 +341,21 @@ export class UI {
     box.replaceChildren()
     const t = this.tasks[this.taskType]
     if (!t) return
-    if (!t.boardKey) { box.appendChild(this._muted('Vlastní místo nemá žebříček — rekord a duch se ukládají u tebe')); return }
+    if (!t.boardKey) return
     const b = this.boards[t.boardKey]
     if (b === null) { box.appendChild(this._muted('Žebříček není dostupný')); return }
     if (!b) return
+    // král obce = nejlepší sprint všech dob nad ní
+    if (this.region.place && b.ath && t.type === 'sprint') {
+      box.appendChild(this._muted(`👑 Král obce ${this.region.place.name}: ${b.ath.name} · ${formatTime(b.ath.ms)}`))
+    }
     const src = b.cols[0].list.length ? b.cols[0] : b.cols[1]
-    if (!src.list.length) { box.appendChild(this._muted(`${t.label}: zatím žádný výsledek — buď první`)); return }
+    if (!src.list.length) {
+      box.appendChild(this._muted(this.region.place && t.type === 'sprint'
+        ? `Obec ${this.region.place.name} ještě nemá krále — zaleť Sprint a buď jím`
+        : `${t.label}: zatím žádný výsledek — buď první`))
+      return
+    }
     const medals = ['🥇', '🥈', '🥉']
     box.appendChild(this._muted(`${t.label} · ${src.title.toLowerCase()}:`))
     src.list.slice(0, 3).forEach((e, i) => box.appendChild(this._row(medals[i], e)))
@@ -361,17 +402,50 @@ export class UI {
       b.addEventListener('click', () => { this.boardType = type; this._renderBoard(); this.refreshBoard(type) })
       tabs.appendChild(b)
     }
+    const ob = document.createElement('button')
+    ob.textContent = '🏘 Obce'
+    ob.classList.toggle('sel', this.boardType === 'obce')
+    ob.addEventListener('click', () => { this.boardType = 'obce'; this._renderBoard(); this._loadObce() })
+    tabs.appendChild(ob)
+    const obce = this.boardType === 'obce'
+    $('board-obce').style.display = obce ? '' : 'none'
+    for (const el of document.querySelectorAll('#board-overlay .board-cols:not(#board-obce)')) el.style.display = obce ? 'none' : ''
+    if (obce) {
+      $('board-task').textContent = 'Nad kterou obcí se nalétalo nejvíc — a kdo je jejím králem (nejlepší Sprint)'
+      $('board-ath').textContent = ''
+      const ol = $('board-obce-list')
+      ol.replaceChildren()
+      const list = this.obce
+      if (!list || !list.length) {
+        const li = document.createElement('li'); li.className = 'empty'
+        li.textContent = list ? 'Zatím žádná obec — zaleť nad tou svou a pozvi sousedy' : 'Načítám…'
+        ol.appendChild(li)
+      } else {
+        for (const o of list) {
+          const li = document.createElement('li')
+          const n = document.createElement('span'); n.className = 'name'; n.style.maxWidth = '260px'
+          n.textContent = o.name + (o.king ? ` · 👑 ${o.king.name} ${formatTime(o.king.ms)}` : '')
+          const t2 = document.createElement('span'); t2.className = 'time'; t2.textContent = `${o.flights}×`
+          li.append(n, t2)
+          ol.appendChild(li)
+        }
+      }
+      return
+    }
     const t = this.tasks[this.boardType]
     const b = t && t.boardKey && this.boards[t.boardKey]
-    $('board-task').textContent = t && t.boardKey
-      ? `${this.region.name} · ${t.label}`
-      : 'Vlastní místo žebříček nemá'
+    $('board-task').textContent = t ? `${this.region.name} · ${t.label}` : ''
     for (const i of [0, 1]) {
       $(`board-t${i}`).textContent = b ? b.cols[i].title : ''
       this._fillList($(`board-l${i}`), b ? b.cols[i].list : [])
     }
     $('board-ath').textContent = b && b.ath
       ? `👑 Rekord: ${b.ath.name} · ${formatTime(b.ath.ms)} (${b.ath.date})` : ''
+  }
+
+  async _loadObce() {
+    try { this.obce = (await fetchObce()).obce } catch { this.obce = [] }
+    if (this.boardType === 'obce' && !this.boardOverlay.classList.contains('hidden')) this._renderBoard()
   }
 
   showBoard() {
@@ -570,7 +644,6 @@ export class UI {
     this.crashOverlay.classList.add('hidden')
     this.boardOverlay.classList.add('hidden')
     this.pauseOverlay.classList.add('hidden')
-    $('place-box').classList.add('hidden')
     this.setCountdown(0)
     this.hud.classList.add('visible')
     const free = runMode === 'free'
@@ -672,7 +745,9 @@ export class UI {
     inp.select()
   }
 
-  showCrash({ gatesDone, gateTotal, tip, canContinue, proxText, newBadges }) {
+  /** @param title nadpis — náraz, nebo „Přistání do pole“ */
+  showCrash({ title, gatesDone, gateTotal, tip, canContinue, proxText, newBadges }) {
+    $('crash-title').textContent = title || '💥 Tvrdé přistání'
     $('crash-info').textContent = gateTotal
       ? `Proletěno bran: ${gatesDone} z ${gateTotal}`
       : 'Konec volného letu'
@@ -696,6 +771,100 @@ export class UI {
   }
 
   setFree(text) { $('free-badge').textContent = text }
+
+  /** „Letíš nad: Louny“ — jméno obce pod křídlem (prázdné = nic). */
+  setOver(name) { $('over-place').textContent = name ? `📍 ${name}` : '' }
+
+  setEvent(text) {
+    const box = $('event-box')
+    box.textContent = text || ''
+    box.classList.toggle('hidden', !text)
+  }
+
+  /**
+   * Popisky zajímavých míst v krajině (hrad, rozhledna, vrchol).
+   * @param list [{ id, type, name, ele, sx, sy }] — už promítnuté na obrazovku
+   */
+  setMarkLabels(list) {
+    const box = $('marks')
+    while (box.children.length < list.length) {
+      const el = document.createElement('div')
+      el.className = 'mark-label'
+      box.appendChild(el)
+    }
+    for (let i = 0; i < box.children.length; i++) {
+      const el = box.children[i], m = list[i]
+      if (!m) { el.style.display = 'none'; continue }
+      el.style.display = 'block'
+      el.style.left = m.sx + 'px'
+      el.style.top = m.sy + 'px'
+      const txt = `${hasStamp(m.id) ? '✓' : MARK_ICON[m.type]} ${m.name}${m.type === 'V' && m.ele ? ' ' + m.ele + ' m' : ''}`
+      if (el.textContent !== txt) el.textContent = txt
+      el.classList.toggle('got', hasStamp(m.id))
+    }
+  }
+
+  // ── Letecký deník ──
+  async showDiary() {
+    $('diary-overlay').classList.remove('hidden')
+    $('diary-total').textContent = 'Načítám…'
+    let d
+    try { d = await loadPlaces() } catch { $('diary-total').textContent = 'Deník se nepodařilo načíst'; return }
+    const st = profile().stamps
+    const byKind = {}
+    for (const m of d.marks) {
+      const k = byKind[m.type] || (byKind[m.type] = [0, 0])
+      k[1]++
+      if (st[m.id]) k[0]++
+    }
+    $('diary-total').textContent = `${stampCount()} z ${d.marks.length} razítek · ` +
+      Object.entries(byKind).map(([k, [a, b]]) => `${MARK_ICON[k]} ${a}/${b}`).join(' · ')
+
+    // mapa Česka: všechna místa slabě, nasbíraná svítí
+    const cv = $('diary-map'), c = cv.getContext('2d')
+    c.clearRect(0, 0, cv.width, cv.height)
+    const X = lon => (lon - CZ_BOX.lon0) / (CZ_BOX.lon1 - CZ_BOX.lon0) * cv.width
+    const Y = lat => (CZ_BOX.lat1 - lat) / (CZ_BOX.lat1 - CZ_BOX.lat0) * cv.height
+    c.fillStyle = 'rgba(159, 208, 245, 0.22)'
+    for (const m of d.marks) if (!st[m.id]) c.fillRect(X(m.lon) - 1, Y(m.lat) - 1, 2, 2)
+    c.fillStyle = '#7dffb0'
+    for (const m of d.marks) {
+      if (!st[m.id]) continue
+      c.beginPath(); c.arc(X(m.lon), Y(m.lat), 3.5, 0, Math.PI * 2); c.fill()
+    }
+    // kde právě létám
+    const ctr = this.region.center
+    if (this.region.source === 'online') {
+      c.strokeStyle = '#ffd23f'; c.lineWidth = 2
+      c.strokeRect(X(ctr.lon) - 16, Y(ctr.lat) - 11, 32, 22)
+    }
+
+    // co se dá sebrat na téhle mapě
+    const near = $('diary-near')
+    if (this.region.source === 'online') {
+      const here = d.marks.filter(m => distKm(ctr.lat, ctr.lon, m.lat, m.lon) < 15)
+      const todo = here.filter(m => !st[m.id]).sort((a, b) =>
+        distKm(ctr.lat, ctr.lon, a.lat, a.lon) - distKm(ctr.lat, ctr.lon, b.lat, b.lon))
+      near.textContent = here.length
+        ? `Na téhle mapě: ${here.length - todo.length} z ${here.length}.` +
+          (todo.length ? ' Ještě chybí: ' + todo.slice(0, 10).map(m => `${MARK_ICON[m.type]} ${m.name}`).join(', ') +
+            (todo.length > 10 ? ` a ${todo.length - 10} dalších` : '') : ' Všechno sebráno! 🎉')
+        : 'Na téhle mapě žádné místo z deníku není.'
+    } else near.textContent = 'Razítka se sbírají nad Českem — vyber si v menu obec nebo českou mapu.'
+
+    const sets = $('diary-sets')
+    sets.replaceChildren()
+    for (const s2 of Object.values(d.sets)) {
+      const have = s2.ids.filter(i => st[i]).length
+      const row = document.createElement('div')
+      row.className = 'set' + (have === s2.ids.length ? ' done' : '')
+      const b = document.createElement('b'); b.textContent = `${s2.title} — ${have}/${s2.ids.length}`
+      const sm = document.createElement('small')
+      sm.textContent = s2.ids.map(i => `${st[i] ? '✓' : '·'} ${d.byId.get(i).name}`).join('  ')
+      row.append(b, sm)
+      sets.appendChild(row)
+    }
+  }
 
   setGateInfo(num, total, name, distM, glide) {
     $('gate-text').textContent =
@@ -744,7 +913,7 @@ export class UI {
     btn.textContent = 'Ukládám…'
     try {
       if (!this.runToken) this.runToken = await requestSession()
-      const resp = await submitScore(name, this.lastMs, this.runToken, key)
+      const resp = await submitScore(name, this.lastMs, this.runToken, key, this.region.place && this.region.place.name)
       this.boards[key] = resp.board || resp
       this._renderWinBoard()
       this._renderTop3()

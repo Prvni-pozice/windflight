@@ -35,6 +35,16 @@ export function addDays(dateStr, n) {
 
 export const TASK_LABEL = { sprint: 'Sprint', race: 'Velký úkol', daily: 'Denní úkol', free: 'Volný let' }
 
+// Denní úkol se každý den stěhuje na jinou mapu (stejnou pro všechny).
+const DAILY_REGIONS = ['chamonix', 'rana', 'snezka', 'praha', 'kremesnik', 'lysa', 'brno', 'praded', 'palava', 'plzen', 'ostrava']
+
+/** Nad kterou mapou se dnes letí denní úkol. */
+export function dailyRegionId(date = todayPrague()) {
+  const [y, m, d] = date.split('-').map(Number)
+  const day = Math.round(Date.UTC(y, m - 1, d) / 86400000)
+  return DAILY_REGIONS[((day % DAILY_REGIONS.length) + DAILY_REGIONS.length) % DAILY_REGIONS.length]
+}
+
 /** Klíč tratě pro rekordy, duchy a žebříček: „oblast:typ“. */
 export const taskKey = (region, type) => `${region.id}:${type}`
 
@@ -154,7 +164,9 @@ const routeLen = (start, gates) => {
  * Sestaví tratě oblasti nad načteným terénem.
  * @returns { sprint, race, daily|null } — každá { type, key, label, start:{x,z,alt,heading}, gates:[{x,z,alt,name}], lengthM }
  */
-export function buildTasks(region, terrain, date = todayPrague()) {
+export function buildTasks(region, terrain, date = todayPrague(), { forceDaily = false } = {}) {
+  // denní úkol jen na mapě, která je dnes na řadě (nebo když ho chce výzva)
+  const daily = forceDaily || dailyRegionId(date) === region.id
   const P = ([lat, lon, alt, name]) => ({ ...terrain.fromLatLon(lat, lon), alt, name })
   const out = {}
 
@@ -163,9 +175,12 @@ export function buildTasks(region, terrain, date = todayPrague()) {
     const start = { ...terrain.fromLatLon(s.lat, s.lon), alt: s.alt, heading: s.headingDeg * Math.PI / 180 }
     out.race = { type: 'race', start, gates: region.race.map(P) }
     out.sprint = { type: 'sprint', start, gates: region.sprint.map(P) }
-    const rng = mulberry32(hashStr(`${region.id}:${date}`))
-    const gates = pickRoute(region.pool.map(P), start, P(region.finish), 4, 11000, rng, 1800, true)
-    out.daily = { type: 'daily', start: { ...start, heading: headingTo(start, gates[0]) }, gates, date }
+    out.daily = null
+    if (daily) {
+      const rng = mulberry32(hashStr(`${region.id}:${date}`))
+      const gates = pickRoute(region.pool.map(P), start, P(region.finish), 4, 11000, rng, 1800, true)
+      out.daily = { type: 'daily', start: { ...start, heading: headingTo(start, gates[0]) }, gates, date }
+    }
   } else {
     // domov = první pojmenovaný bod; start nad ním, cíl zase tam
     const [hLat, hLon, hName] = region.pois[0]
@@ -180,26 +195,35 @@ export function buildTasks(region, terrain, date = todayPrague()) {
     for (const p of pts) p.alt = ground(p) + 380
     const finish = { x: home.x, z: home.z, alt: ground(home) + 220, name: `cíl — ${hName}` }
     const startAlt = ground(home) + 950
-    for (const [type, n, len, minLeg] of [['sprint', 3, 6500, 1000], ['race', 5, 18000, 1400]]) {
-      const rng = mulberry32(hashStr(`${region.id}:${type}`))
-      const gates = pickRoute(pts, home, finish, n, len, rng, minLeg)
+    const kinds = [['sprint', 3, 6500, 1000], ['race', 5, 18000, 1400]]
+    if (daily) kinds.push(['daily', 4, 10500, 1400])
+    for (const [type, n, len, minLeg] of kinds) {
+      const isDaily = type === 'daily'
+      const rng = mulberry32(hashStr(`${region.id}:${isDaily ? date : type}`))
+      const gates = pickRoute(pts, home, finish, n, len, rng, minLeg, isDaily)
       // start kus PŘED domovem proti směru první brány, ať je čas se srovnat
       // (a uvítací stoupák 750 m před nosem neležel přesně nad cílem)
       const hd = headingTo(home, gates[0])
       // Sprint se má dát proletět hlavně na rychlost: startuje se nad nejvyšší
       // bránou (v horách je domov v údolí a brány na hřebenech). Velký úkol
       // začíná níž — tam se výška musí vytočit.
-      const alt = type === 'sprint' ? Math.max(startAlt, Math.max(...gates.map(g => g.alt)) + 250) : startAlt
+      // U delších tratí musí jít doklouzat aspoň na PRVNÍ bránu (v horách
+      // bývá výš než start nad údolím); dál už se výška točí v termice.
+      const firstLeg = Math.hypot(gates[0].x - home.x, gates[0].z - home.z) + START_BACK
+      const alt = type === 'sprint'
+        ? Math.max(startAlt, Math.max(...gates.map(g => g.alt)) + 250)
+        : Math.max(startAlt, gates[0].alt + 120 + firstLeg / 28)
       const start = { x: home.x - Math.sin(hd) * START_BACK, z: home.z + Math.cos(hd) * START_BACK, alt, heading: hd }
       out[type] = { type, start, gates }
+      if (isDaily) out[type].date = date
     }
-    out.daily = null
+    if (!daily) out.daily = null
   }
   for (const t of Object.values(out)) {
     if (!t) continue
-    t.key = t.type === 'daily' ? `${region.id}:daily:${t.date}` : taskKey(region, t.type)
-    // žebříček na serveru mají jen pevné tratě předvoleb (ne vlastní místa)
-    t.boardKey = region.custom ? null : taskKey(region, t.type)
+    t.key = t.type === 'daily' ? `daily:${t.date}` : taskKey(region, t.type)
+    // denní úkol má jeden žebříček přes všechny mapy (mapa se střídá po dnech)
+    t.boardKey = t.type === 'daily' ? 'daily' : taskKey(region, t.type)
     t.label = TASK_LABEL[t.type]
     t.lengthM = routeLen(t.start, t.gates)
   }

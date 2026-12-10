@@ -60,7 +60,9 @@ function fbmTexture(size = 256, seed = 7) {
 export class Atmosphere {
   /** @param fogTop hladina ranní mlhy v m n. m. (null = dopočítat z dna mapy) */
   constructor(scene, terrain, weather, cond, sun, sunDir, fogTop = 1400) {
-    this.fogTop = fogTop ?? terrain.meta.hmin + 260
+    // bez zadání: mlha jen v nejnižší desetině krajiny (v nížině by jinak
+    // jedna hluboká jáma — třeba lom u Mostu — zatopila mlhou celou mapu)
+    this.fogTop = fogTop ?? terrain.heightPercentile(0.1) + 45
     this.scene = scene
     this.terrain = terrain
     this.weather = weather

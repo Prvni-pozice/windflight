@@ -3,10 +3,11 @@
 // Souřadnice světa v METRECH: x na východ (0..sizeX), z na jih (0..sizeZ),
 // y = nadmořská výška. Řádek 0 dat = severní okraj (z=0).
 import * as THREE from 'three'
+import { buildDetailTexture } from './detail-tex.js'
 
 export class Terrain {
-  /** Načte public/terrain/chamonix.{bin,json} a postaví mesh. */
-  static async load() {
+  /** Načte zapečený Chamonix: public/terrain/chamonix.{json,bin} + pokrytí. */
+  static async loadBaked() {
     const [meta, buf, cover] = await Promise.all([
       fetch('/terrain/chamonix.json').then(r => r.json()),
       fetch('/terrain/chamonix.bin').then(r => r.arrayBuffer()),
@@ -14,15 +15,32 @@ export class Terrain {
       fetch('/terrain/chamonix-cover.bin')
         .then(r => (r.ok ? r.arrayBuffer() : null)).catch(() => null),
     ])
-    return new Terrain(meta, new Uint16Array(buf), cover && new Uint8Array(cover))
+    return { meta, heights: new Uint16Array(buf), cover: cover && new Uint8Array(cover) }
   }
 
   /** @param ortho plátno s leteckým snímkem oblasti (sever nahoře) — natáhne
    *  se na terén jako textura; kde `cover` hlásí 0, snímek chybí a barví se
    *  podle výšky. */
-  constructor(meta, heights, cover = null, ortho = null) {
+  constructor(meta, heights, cover = null, ortho = null, { gain = 1.75, sat = 1.45, lift = 0.85, photoRGB = null } = {}) {
     this.cover = cover
     this.ortho = ortho
+    this.orthoGain = gain
+    this.photoRGB = photoRGB // barva snímku na mřížce terénu (obarvení stromů)
+    // Uniformy terénního shaderu — drží se tady, ať je jde měnit za letu
+    // (stíny mraků, ostré výřezy snímku kolem kluzáku, sníh).
+    this.u = {
+      uCloudTex: { value: null },
+      uCloudRect: { value: new THREE.Vector4(0, 0, meta.widthM, meta.heightM) },
+      uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+      uPhoto: { value: ortho ? 1 : 0 },
+      uSat: { value: sat },
+      uLift: { value: lift }, // gama < 1 prosvětlí stíny (letecké snímky mají lesy skoro černé)
+      uDetail: { value: ortho ? buildDetailTexture() : null },
+      uDetailOn: { value: 1 },
+      uPatchA: { value: null }, uPatchARect: { value: new THREE.Vector4(0, 0, 1, 1) }, uPatchAOn: { value: 0 },
+      uPatchB: { value: null }, uPatchBRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uPatchBOn: { value: 0 },
+      uSnowLine: { value: 99999 }, uSnow: { value: 0 },
+    }
     this.meta = meta
     this.gw = meta.gw
     this.gh = meta.gh
@@ -46,6 +64,14 @@ export class Terrain {
     const gx = Math.round(Math.min(this.gw - 1, Math.max(0, x / this.sizeX * (this.gw - 1))))
     const gz = Math.round(Math.min(this.gh - 1, Math.max(0, z / this.sizeZ * (this.gh - 1))))
     return this.cover[gz * this.gw + gx]
+  }
+
+  /** Výška, pod kterou leží daný podíl mapy (0–1) — např. kde je „dno údolí“. */
+  heightPercentile(p) {
+    const step = 7, s = []
+    for (let i = 0; i < this.heights.length; i += step) s.push(this.heights[i])
+    s.sort((a, b) => a - b)
+    return s[Math.min(s.length - 1, Math.floor(p * s.length))]
   }
 
   /** Výška terénu v metrech (bilineárně), mimo mapu drží okraj. */
@@ -196,38 +222,103 @@ export class Terrain {
       ch.mesh.geometry.setAttribute('aWater', new THREE.BufferAttribute(wat, 1))
     }
 
-    const mat = this._mat
+    if (this.u.uCloudTex.value) this.u.uCloudTex.value.dispose()
+    this.u.uCloudTex.value = cloudTex
+    this.u.uSunDir.value.copy(sunDir)
+  }
+
+  /** Barva leteckého snímku v daném místě (lineární RGB); bez snímku null. */
+  photoAt(x, z, out) {
+    if (!this.photoRGB) return null
+    const gx = Math.round(Math.min(this.gw - 1, Math.max(0, x / this.sizeX * (this.gw - 1))))
+    const gz = Math.round(Math.min(this.gh - 1, Math.max(0, z / this.sizeZ * (this.gh - 1))))
+    const i = (gz * this.gw + gx) * 3
+    // hodnoty z fotky jsou sRGB → převést do pracovního (lineárního) prostoru
+    return out.setRGB(this.photoRGB[i] / 255, this.photoRGB[i + 1] / 255, this.photoRGB[i + 2] / 255, THREE.SRGBColorSpace)
+  }
+
+  /**
+   * Terénní shader: Lambert + naše vsuvky.
+   *  • stíny hřebenů a mraků jen do přímého světla, třpyt vody
+   *  • fotorealistický povrch: přes základní snímek (12 m/px) se míchají
+   *    ostřejší výřezy kolem kluzáku (uPatchA/B) a zblízka procedurální
+   *    detail podle druhu povrchu, který se pozná z barvy snímku
+   *  • sníh podle skutečné sněhové čáry (uSnowLine)
+   */
+  _installShader(mat) {
     mat.onBeforeCompile = shader => {
-      shader.uniforms.uCloudTex = { value: cloudTex }
-      shader.uniforms.uCloudRect = { value: new THREE.Vector4(0, 0, this.sizeX, this.sizeZ) }
-      shader.uniforms.uSunDir = { value: sunDir.clone() }
-      this._terrainShader = shader // kvůli výměně stínů mraků za letu
+      Object.assign(shader.uniforms, this.u)
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
           attribute float aShadow;
           attribute float aWater;
           varying float vShadow;
           varying float vWater;
-          varying vec2 vWXZ;`)
+          varying vec2 vWXZ;
+          varying float vWY;
+          varying float vUpY;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vShadow = aShadow;
           vWater = aWater;
-          vWXZ = position.xz;`) // terén je přímo ve světových metrech
-      // Letecký snímek je vybledlý (opar, podzimní nálet) — vedle malovaných
-      // Alp vypadal jako zašlá fotka. Sytost se přidává jen textuře (bílá
-      // místa bez snímku se tím nezmění), jas řeší ORTHO_GAIN ve vrcholech.
-      if (this.ortho) {
-        shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-          diffuseColor.rgb = max(vec3(0.0), mix(vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))), diffuseColor.rgb, 1.45));`)
-      }
+          vWXZ = position.xz; // terén je přímo ve světových metrech
+          vWY = position.y;
+          vUpY = normal.y;`)
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           varying float vShadow;
           varying float vWater;
           varying vec2 vWXZ;
+          varying float vWY;
+          varying float vUpY;
           uniform sampler2D uCloudTex;
           uniform vec4 uCloudRect;
-          uniform vec3 uSunDir;`)
+          uniform vec3 uSunDir;
+          uniform float uPhoto, uSat, uLift, uDetailOn, uPatchAOn, uPatchBOn, uSnowLine, uSnow;
+          uniform sampler2D uDetail, uPatchA, uPatchB;
+          uniform vec4 uPatchARect, uPatchBRect;
+          // ostřejší výřez snímku: uvnitř obdélníku přebije základ, k okraji
+          // se do něj ztrácí; bílá = výřez tam nemá data (za hranicí)
+          vec3 wfPatch(vec3 base, sampler2D tex, vec4 rect, float on) {
+            vec2 uv = (vWXZ - rect.xy) / rect.zw;
+            float e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+            vec3 c = texture2D(tex, vec2(uv.x, 1.0 - uv.y)).rgb;
+            float valid = 1.0 - step(0.9, min(c.r, min(c.g, c.b)));
+            return mix(base, c, smoothstep(0.0, 0.1, e) * valid * on);
+          }`)
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          if (uPhoto > 0.5) {
+            vec3 ph = diffuseColor.rgb;
+            float noData = step(0.9, min(ph.r, min(ph.g, ph.b))); // bílá = bez snímku
+            ph = wfPatch(ph, uPatchA, uPatchARect, uPatchAOn);
+            ph = wfPatch(ph, uPatchB, uPatchBRect, uPatchBOn);
+            ph = mix(pow(ph, vec3(uLift)), ph, noData);
+            // Letecký snímek je vybledlý (opar) — sytost přidat jen fotce.
+            float lum = dot(ph, vec3(0.299, 0.587, 0.114));
+            ph = max(vec3(0.0), mix(vec3(lum), ph, mix(uSat, 1.0, noData)));
+            // druh povrchu z barvy: tmavá zeleň = les, světlé a nebarevné = sníh
+            // / štěrk, šedé = skála a zástavba, zbytek tráva a pole
+            float mx = max(ph.r, max(ph.g, ph.b)), mn = min(ph.r, min(ph.g, ph.b));
+            float sat = (mx - mn) / max(mx, 0.001);
+            float forest = smoothstep(0.10, 0.035, lum) * smoothstep(-0.012, 0.012, ph.g - ph.r);
+            float pale = smoothstep(0.45, 0.75, lum) * (1.0 - smoothstep(0.10, 0.30, sat));
+            float rocky = (1.0 - forest) * (1.0 - pale) * (1.0 - smoothstep(0.10, 0.28, sat));
+            float dist = length(vViewPosition);
+            vec4 dF = texture2D(uDetail, vWXZ / 38.0);
+            vec4 dM = texture2D(uDetail, vWXZ / 410.0);
+            float fine = mix(mix(dF.r, dF.b, rocky), dF.g, forest);
+            float mid = mix(mix(dM.r, dM.b, rocky), dM.g, forest);
+            float kF = 1.0 - smoothstep(150.0, 1100.0, dist);
+            float kM = (1.0 - smoothstep(900.0, 7000.0, dist)) * 0.55;
+            float amp = mix(0.55, 1.15, forest); // les má hlubší stíny mezi korunami
+            float det = 1.0 + ((fine - 0.5) * kF + (mid - 0.5) * kM) * amp * (1.0 - pale * 0.6);
+            ph *= mix(1.0, det, uDetailOn * (1.0 - noData));
+            // sníh: nad sněhovou čarou, s roztřepeným okrajem; na stěnách
+            // a pod korunami ho ubývá
+            float sn = uSnow * smoothstep(uSnowLine - 60.0, uSnowLine + 150.0, vWY + (dM.r - 0.5) * 280.0)
+              * smoothstep(0.30, 0.72, vUpY) * (1.0 - 0.55 * forest);
+            ph = mix(ph, vec3(0.53, 0.56, 0.60) * (0.92 + 0.16 * dF.r), sn);
+            diffuseColor.rgb = ph;
+          }`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           vec2 cuv = (vWXZ - uCloudRect.xy) / uCloudRect.zw;
           float cloud = texture2D(uCloudTex, cuv).r;
@@ -240,15 +331,12 @@ export class Terrain {
           float spec = pow(max(dot(reflect(-sunV, normal), geometryViewDir), 0.0), 80.0);
           reflectedLight.directDiffuse += vWater * spec * vec3(1.0, 0.98, 0.9) * 2.4 * lit;`)
     }
-    mat.needsUpdate = true
   }
 
   /** Vyměnit mapu stínů mraků — mraky driftují, stíny musí plout s nimi. */
   updateCloudShadows(tex) {
-    const sh = this._terrainShader
-    if (!sh) { tex.dispose(); return } // materiál ještě není zkompilovaný
-    const old = sh.uniforms.uCloudTex.value
-    sh.uniforms.uCloudTex.value = tex
+    const old = this.u.uCloudTex.value
+    this.u.uCloudTex.value = tex
     if (old) old.dispose()
   }
 
@@ -317,7 +405,7 @@ export class Terrain {
         const klass = this.cover ? this.cover[i] : 0
         if (klass && this.ortho) {
           // barvu dodá letecký snímek; ve vrcholu zůstává jen okluze oblohy
-          const fO = ORTHO_GAIN * (0.76 + 0.24 * this._aoAt(ao, gx, gz))
+          const fO = this.orthoGain * (0.76 + 0.24 * this._aoAt(ao, gx, gz))
           colors[i * 3] = fO; colors[i * 3 + 1] = fO; colors[i * 3 + 2] = fO
           continue
         }
@@ -414,7 +502,7 @@ export class Terrain {
         // reliéf teď kreslí hlavně vržené stíny slunce (viz applyShadows)
         // vedle leteckého snímku (území za hranicí) malovaný terén ztlumit,
         // ať za čarou nezačíná jiný, zářivě zelený svět
-        const f = ((0.73 + 0.27 * aoV) * (1 - snowy) + (0.93 + 0.07 * aoV) * snowy) * (this.ortho ? 0.62 : 1)
+        const f = ((0.73 + 0.27 * aoV) * (1 - snowy) + (0.93 + 0.07 * aoV) * snowy) * (this.ortho ? 0.82 : 1)
         const blue = (1 - aoV) * snowy * 0.35 // modrý nádech sněhových stínů
         colors[i * 3] = c.r * f * (1 - blue * 0.09)
         colors[i * 3 + 1] = c.g * f * (1 - blue * 0.04)
@@ -460,7 +548,8 @@ export class Terrain {
       map.anisotropy = 8
     }
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map })
-    this._mat = mat // applyShadows() do něj později vpíchne stínový kód
+    this._mat = mat
+    this._installShader(mat)
 
     // 3) mřížka rozřezaná na 4×4 dlaždice → frustum culling (kreslí se jen
     //    to, co je ve výhledu; jeden 735k mesh se kreslil vždy celý)
@@ -539,9 +628,6 @@ export class Terrain {
 }
 
 const _n = new THREE.Vector3()
-// Letecký snímek je focený za plného slunce a má stíny i světlo už v sobě —
-// bez přisvětlení by pod herním světlem vyšel tmavší než malovaný terén.
-const ORTHO_GAIN = 1.75
 
 // hodnotový šum s hladkou interpolací (pro hranice sněhu, lesa a odstíny)
 function hash2(x, z, s) {

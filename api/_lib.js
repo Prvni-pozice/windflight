@@ -1,14 +1,17 @@
 // api/_lib.js — sdílená logika Vercel funkcí (soubory s _ nejsou routy).
-// Úložiště: jeden JSON klíč ve Vercel KV / Upstash Redis REST.
-// Store: { scores: [{name, ms, task, date, weekId, ts}] } — žebříček jen na
-// jméno, zvlášť pro každou trať (task = „oblast:typ“). Duchové pro výzvy
-// kamarádům leží ve vlastních klíčích s expirací.
-// handleScores / handleGhost jsou jediná logika API — volá je Vercel funkce
-// i lokální middleware ve vite.config.js, liší se jen úložištěm.
+// Úložiště: JSON hodnoty ve Vercel KV / Upstash Redis REST, každá věc ve
+// vlastním klíči (jeden velký klíč by narazil na limit 1 MB na požadavek):
+//   board:<trať>   { scores: [{name, ms, date, weekId, ts}] } — žebříček tratě
+//   obce           { <id>: { n: jméno, f: letů, k: {name, ms} } } — tabulka obcí
+//   ghost:<id>     duch doletěného kola pro výzvu kamarádovi (vyprší)
+//   card:<id>      výsledková karta (JPEG) jako náhled odkazu (vyprší)
+// handleScores / handleGhost / handleShare jsou jediná logika API — volá je
+// Vercel funkce i lokální middleware ve vite.config.js, liší se jen `io`:
+//   io = { secret, get(key) → objekt|null, set(key, objekt, vypršíZaSekund?) }
 
 import crypto from 'node:crypto'
 
-export const KEY = 'windflight-store'
+export const KEY = 'windflight-store' // předpona klíčů; samotný klíč je starý společný žebříček
 export const TOKEN_MAX_AGE_MS = 2 * 3600 * 1000 // token platí 2 h
 export const TIME_TOLERANCE_MS = 2500           // sklouz hodin / latence
 export const MIN_TOTAL_MS = 30_000              // rychleji než 30 s celé kolo nedáš
@@ -29,39 +32,27 @@ export function kvEnv() {
   return { url, token }
 }
 
-export async function kvGet(url, token) {
-  const r = await fetch(`${url}/get/${KEY}`, { headers: { Authorization: `Bearer ${token}` } })
-  const data = await r.json()
-  const empty = { scores: [] }
-  if (!data.result) return empty
-  try { return { ...empty, ...JSON.parse(data.result) } } catch { return empty }
+/** Úložiště nad Upstash REST. Klíč '' = starý společný žebříček (jen čtení při převodu). */
+export function kvIo(url, token) {
+  const auth = { Authorization: `Bearer ${token}` }
+  const k = key => encodeURIComponent(key ? `${KEY}:${key}` : KEY)
+  return {
+    // podpisový klíč: dedikovaný env, jinak KV token (taky server-only)
+    secret: process.env.SIGNING_SECRET || token,
+    async get(key) {
+      const data = await (await fetch(`${url}/get/${k(key)}`, { headers: auth })).json()
+      if (!data.result) return null
+      try { return JSON.parse(data.result) } catch { return null }
+    },
+    async set(key, obj, ex) {
+      await fetch(`${url}/set/${k(key)}${ex ? `?EX=${ex}` : ''}`, {
+        method: 'POST', headers: auth, body: JSON.stringify(obj),
+      })
+    },
+  }
 }
 
-export async function kvSet(url, token, store) {
-  await fetch(`${url}/set/${KEY}`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify(store),
-  })
-}
-
-// ── duchové (jeden klíč na výzvu, sám vyprší) ─────────────────────
 export const GHOST_TTL_S = 60 * 86400
-
-export async function kvGetGhost(url, token, id) {
-  const r = await fetch(`${url}/get/${KEY}-ghost:${id}`, { headers: { Authorization: `Bearer ${token}` } })
-  const data = await r.json()
-  if (!data.result) return null
-  try { return JSON.parse(data.result) } catch { return null }
-}
-
-export async function kvPutGhost(url, token, id, obj) {
-  await fetch(`${url}/set/${KEY}-ghost:${id}?EX=${GHOST_TTL_S}`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify(obj),
-  })
-}
 
 // ── podepsaný session token (anti-cheat) ──────────────────────────
 // Klíč je server-only env. Token nese čas vydání; při ukládání ověříme,
@@ -122,20 +113,25 @@ export function sanitizeName(raw) {
 }
 
 // ── tratě ─────────────────────────────────────────────────────────
-// Žebříček mají jen pevné tratě předvoleb. Vlastní místa („nad mou obcí“)
-// ho nemají — klíčů by bylo neomezeně a vytlačily by skutečné výsledky.
-export const BOARD_REGIONS = ['chamonix', 'rana', 'snezka', 'lysa', 'praded', 'palava', 'kremesnik']
+export const BOARD_REGIONS = ['chamonix', 'rana', 'snezka', 'lysa', 'praded', 'palava', 'kremesnik',
+  'praha', 'brno', 'ostrava', 'plzen']
 export const DEFAULT_TASK = 'chamonix:race' // výsledky z doby před zavedením tratí
+const BOARD_MAX = 500
 
-/** Vrátí platný klíč tratě, nebo null. Bez zadání = původní velký úkol. */
+/**
+ * Vrátí platný klíč tratě, nebo null. Bez zadání = původní velký úkol.
+ *   daily                 denní úkol (mapa se střídá po dnech, žebříček je jeden)
+ *   <předvolba>:<typ>     sprint / race nad pevnou mapou
+ *   o<id obce>:<typ>      sprint / race nad obcí (id z GeoNames)
+ */
 export function normTask(raw) {
   if (raw == null || raw === '') return DEFAULT_TASK
   if (typeof raw !== 'string') return null
+  if (raw === 'daily' || raw === 'chamonix:daily') return 'daily'
   const [region, type, extra] = raw.split(':')
-  if (extra !== undefined || !BOARD_REGIONS.includes(region)) return null
-  if (type !== 'race' && type !== 'sprint' && type !== 'daily') return null
-  if (type === 'daily' && region !== 'chamonix') return null
-  return raw
+  if (extra !== undefined || (type !== 'race' && type !== 'sprint')) return null
+  if (BOARD_REGIONS.includes(region) || /^o\d{1,9}$/.test(region)) return raw
+  return null
 }
 
 export function prevDay(dateStr) {
@@ -159,15 +155,26 @@ export function bestPerPlayer(list, limit = 10) {
     .map(({ name, ms, date }) => ({ name, ms, date }))
 }
 
+/** Výsledky jedné tratě. Velký úkol nad Mont Blankem převezme starý společný žebříček. */
+async function loadBoard(io, task) {
+  const b = await io.get(`board:${task}`)
+  if (b && Array.isArray(b.scores)) return b.scores
+  if (task === DEFAULT_TASK) {
+    const old = await io.get('')
+    if (old && Array.isArray(old.scores)) return old.scores.filter(s => !s.task || s.task === DEFAULT_TASK)
+  }
+  return []
+}
+
 /**
  * Žebříček jedné tratě. Denní úkol je každý den jiná trať, takže se
  * porovnává jen v rámci dne (dnes / včera); ostatní tratě týden / všech dob.
+ * `ath` je u obce její „král“.
  */
-export function boardPayload(store, task = DEFAULT_TASK) {
+export function boardPayload(list, task = DEFAULT_TASK) {
   const today = todayPrague()
   const weekId = isoWeekId(today)
-  const list = store.scores.filter(s => (s.task || DEFAULT_TASK) === task)
-  const daily = task.endsWith(':daily')
+  const daily = task === 'daily'
   const cols = daily
     ? [
         { title: 'Dnes', list: bestPerPlayer(list.filter(s => s.date === today)) },
@@ -189,19 +196,25 @@ const tokenError = v => (v === 'tooFast' ? 'Čas neodpovídá délce hry.'
   : 'Kolo nelze ověřit, zahraj znovu.')
 
 /**
- * /api/scores — GET ?session=1 → token · GET ?task= → žebříček · POST výsledek.
- * @param io { secret, load(): store, save(store) } — úložiště dodá volající
+ * /api/scores — GET ?session=1 → token · GET ?task= → žebříček ·
+ * GET ?obce=1 → tabulka obcí · POST výsledek.
  * @returns { status, body }
  */
 export async function handleScores({ method, query = {}, body }, io) {
   if (method === 'GET') {
     if (query.session) return { status: 200, body: { token: signToken(io.secret) } }
+    if (query.obce) {
+      const all = Object.entries((await io.get('obce')) || {})
+        .map(([id, o]) => ({ id: +id, name: o.n, flights: o.f, king: o.k || null }))
+        .sort((a, b) => b.flights - a.flights).slice(0, 30)
+      return { status: 200, body: { obce: all } }
+    }
     const task = normTask(query.task)
     if (!task) return { status: 400, body: { error: 'Neznámá trať.' } }
-    return { status: 200, body: boardPayload(await io.load(), task) }
+    return { status: 200, body: boardPayload(await loadBoard(io, task), task) }
   }
   if (method === 'POST') {
-    const { name: rawName, ms, token: runToken, task: rawTask } = body || {}
+    const { name: rawName, ms, token: runToken, task: rawTask, place } = body || {}
     const name = sanitizeName(rawName)
     const total = Number(ms)
     const task = normTask(rawTask)
@@ -210,29 +223,61 @@ export async function handleScores({ method, query = {}, body }, io) {
     }
     const v = verifyToken(io.secret, runToken, total)
     if (v !== 'ok') return { status: 403, body: { error: tokenError(v) } }
-    const store = await io.load()
     const date = todayPrague()
-    store.scores.push({ name, ms: Math.round(total), task, date, weekId: isoWeekId(date), ts: Date.now() })
-    if (store.scores.length > 5000) store.scores = store.scores.slice(-5000)
-    await io.save(store)
-    return { status: 200, body: { board: boardPayload(store, task) } }
+    let scores = await loadBoard(io, task)
+    scores.push({ name, ms: Math.round(total), date, weekId: isoWeekId(date), ts: Date.now() })
+    if (scores.length > BOARD_MAX) scores = scores.slice(-BOARD_MAX)
+    await io.set(`board:${task}`, { scores })
+    // tabulka obcí: kolik se nad kterou nalétalo a kdo je její král (nejlepší sprint)
+    const obec = /^o(\d+):/.exec(task)
+    if (obec) {
+      const all = (await io.get('obce')) || {}
+      const o = all[obec[1]] || { n: 'Obec', f: 0 }
+      o.f++
+      o.n = sanitizeName(String(place || '')) || o.n
+      if (task.endsWith(':sprint')) {
+        const best = [...scores].sort(byTime)[0]
+        o.k = { name: best.name, ms: best.ms }
+      }
+      all[obec[1]] = o
+      await io.set('obce', all)
+    }
+    return { status: 200, body: { board: boardPayload(scores, task) } }
   }
   return { status: 405, body: { error: 'Method not allowed' } }
 }
 
 export const GHOST_MAX_B64 = 220_000 // ≈ 45 minut záznamu
+export const CARD_MAX_B64 = 260_000  // karta 1200×630 JPEG
+
+/** Oblast z klienta → jen to, co známe: předvolba, nebo obec s id a polohou. */
+function cleanRegion(r) {
+  if (!r || typeof r !== 'object') return null
+  if (BOARD_REGIONS.includes(r.id)) return { id: r.id }
+  const o = Math.round(+r.o), lat = +r.lat, lon = +r.lon
+  if (o > 0 && o < 1e9 && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) < 80 && Math.abs(lon) <= 180) {
+    return { o, lat: +lat.toFixed(4), lon: +lon.toFixed(4), name: sanitizeName(String(r.name || '')) || 'Obec' }
+  }
+  return null
+}
 
 /**
- * /api/ghost — POST uloží ducha doletěného kola a vrátí id výzvy,
- * GET ?id= ho vydá. Uložit jde jen s platným tokenem kola (stejná brzda
- * jako u žebříčku), takže úložiště nejde zaplavit naprázdno.
- * @param io { secret, getGhost(id), putGhost(id, obj) }
+ * /api/ghost — POST uloží ducha doletěného kola (+ výsledkovou kartu) a
+ * vrátí id výzvy, GET ?id= ho vydá, GET ?id=&card=1 vydá kartu (JPEG).
+ * Uložit jde jen s platným tokenem kola (stejná brzda jako u žebříčku),
+ * takže úložiště nejde zaplavit naprázdno.
+ * @returns { status, body } nebo { status, jpeg: Buffer }
  */
 export async function handleGhost({ method, query = {}, body }, io) {
   if (method === 'GET') {
     const id = String(query.id || '')
     if (!/^[a-f0-9]{12}$/.test(id)) return { status: 400, body: { error: 'Neplatný odkaz.' } }
-    const g = await io.getGhost(id)
+    if (query.card) {
+      const c = await io.get(`card:${id}`)
+      return c && c.jpg ? { status: 200, jpeg: Buffer.from(c.jpg, 'base64') }
+        : { status: 404, body: { error: 'Karta už neexistuje.' } }
+    }
+    const g = await io.get(`ghost:${id}`)
     return g ? { status: 200, body: g } : { status: 404, body: { error: 'Výzva už neexistuje.' } }
   }
   if (method === 'POST') {
@@ -240,11 +285,7 @@ export async function handleGhost({ method, query = {}, body }, io) {
     const total = Number(b.ms)
     const name = sanitizeName(b.name) || 'Pilot'
     const type = ['sprint', 'race', 'daily'].includes(b.type) ? b.type : null
-    const r = b.region || {}
-    const region = BOARD_REGIONS.includes(r.id) ? { id: r.id }
-      : (Number.isFinite(+r.lat) && Number.isFinite(+r.lon) && Math.abs(+r.lat) < 80 && Math.abs(+r.lon) <= 180
-        ? { lat: +(+r.lat).toFixed(3), lon: +(+r.lon).toFixed(3), name: sanitizeName(String(r.name || '')) || 'Vlastní místo' }
-        : null)
+    const region = cleanRegion(b.region)
     const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : null
     const splits = Array.isArray(b.splits) ? b.splits.slice(0, 12).map(Number).filter(n => n > 0 && n < MAX_TOTAL_MS) : []
     const okData = typeof b.data === 'string' && b.data.length >= 16 && b.data.length <= GHOST_MAX_B64 &&
@@ -256,13 +297,64 @@ export async function handleGhost({ method, query = {}, body }, io) {
     const v = verifyToken(io.secret, b.token, total)
     if (v !== 'ok') return { status: 403, body: { error: tokenError(v) } }
     const id = crypto.randomBytes(6).toString('hex')
-    await io.putGhost(id, {
+    await io.set(`ghost:${id}`, {
       type, region, date: type === 'daily' ? date : null, name, ms: Math.round(total),
-      splits, data: b.data, ts: Date.now(),
-    })
+      where: sanitizeName(String(b.where || '')) || '', splits, data: b.data, ts: Date.now(),
+    }, GHOST_TTL_S)
+    // karta je nepovinná — špatná nebo moc velká se prostě neuloží
+    const m = typeof b.card === 'string' && /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(b.card)
+    if (m && m[1].length <= CARD_MAX_B64) await io.set(`card:${id}`, { jpg: m[1] }, GHOST_TTL_S)
     return { status: 200, body: { id } }
   }
   return { status: 405, body: { error: 'Method not allowed' } }
+}
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const fmtTime = ms => { const s = ms / 1000, m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}` }
+const TYPE_LABEL = { sprint: 'Sprint', race: 'Velký úkol', daily: 'Denní úkol' }
+
+/**
+ * /api/share — stránka pro náhled odkazu (Facebook, WhatsApp…): nese titulek
+ * a obrázek a hned přesměruje do hry. Hra je jedna statická stránka, takže
+ * bez tohohle by každý odkaz vypadal stejně.
+ *   ?v=<id výzvy>            „Pepa: Sprint nad obcí Telč za 3:12 — dáš to rychleji?“ + karta
+ *   ?o=<id obce>&n=<jméno>   „Proleť se nad obcí Telč“
+ * @param origin např. https://windflight.vercel.app
+ * @returns { status, html }
+ */
+export async function handleShare({ query = {} }, io, origin) {
+  let title = 'Windflight — větroněm nad svou obcí', target = '/', image = `${origin}/og.jpg`
+  let desc = 'Plachtění nad skutečnou českou krajinou: letecké snímky, opravdové počasí, žebříček tvé obce.'
+  const v = String(query.v || '')
+  if (/^[a-f0-9]{12}$/.test(v)) {
+    target = `/?vyzva=${v}`
+    // úložiště smí chybět nebo selhat — odkaz pak má jen obecný náhled
+    const read = async key => { try { return io ? await io.get(key) : null } catch { return null } }
+    const g = await read(`ghost:${v}`)
+    if (g) {
+      title = `${g.name}: ${TYPE_LABEL[g.type] || 'Let'}${g.where ? ' ' + g.where : ''} za ${fmtTime(g.ms)}`
+      desc = 'Dáš to rychleji? Otevři odkaz a leť proti jeho duchovi.'
+      if (await read(`card:${v}`)) image = `${origin}/api/ghost?id=${v}&card=1`
+    }
+  } else if (/^\d{1,9}$/.test(String(query.o || ''))) {
+    const n = sanitizeName(String(query.n || ''))
+    target = `/?obec=${query.o}`
+    if (n) title = `Proleť se nad obcí ${n} — Windflight`
+  }
+  const html = `<!doctype html><html lang="cs"><head><meta charset="utf-8">
+<title>${esc(title)}</title>
+<meta name="description" content="${esc(desc)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Windflight">
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(desc)}">
+<meta property="og:image" content="${esc(image)}">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta http-equiv="refresh" content="0; url=${esc(target)}">
+</head><body><p><a href="${esc(target)}">Otevřít Windflight</a></p>
+<script>location.replace(${JSON.stringify(target)})</script></body></html>`
+  return { status: 200, html }
 }
 
 /** Načte JSON body (Vercel req.body bývá už objekt, ale pojistíme se). */

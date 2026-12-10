@@ -65,6 +65,28 @@ export function resampleHeights(mosaic, bbox, z, gw = GRID.gw, gh = GRID.gh) {
 
 export const TERRARIUM_URL = (z, x, y) =>
   `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`
-// Ortofoto ČR © ČÚZK — otevřená data (CC BY 4.0). Mimo území ČR vrací 404.
-export const ORTHO_URL = (z, x, y) =>
-  `https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO_WM/MapServer/tile/${z}/${y}/${x}`
+
+// Zdroje leteckých snímků (všechny bez klíče, s povoleným čtením z prohlížeče).
+// `note` = povinné uvedení zdroje, `link` = podmínky užití.
+export const IMAGERY = {
+  // Ortofoto ČR — otevřená data (CC BY 4.0), jen území ČR, mimo něj 404.
+  cuzk: {
+    url: (z, x, y) => `https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO_WM/MapServer/tile/${z}/${y}/${x}`,
+    note: 'Ortofoto ČR © ČÚZK – on-line (CC BY 4.0)',
+    link: 'https://www.cuzk.gov.cz/Predpisy/Podminky-poskytovani-prostor-dat-a-sitovych-sluzeb/Podminky-poskytovani-sitovych-sluzeb-CUZK.aspx',
+  },
+  // BD ORTHO — Licence Ouverte 2.0, jen Francie (za hranicí prázdná dlaždice).
+  ign: {
+    url: (z, x, y) => 'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS' +
+      `&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}`,
+    note: 'Ortofoto © IGN-F / Géoplateforme',
+    link: 'https://www.etalab.gouv.fr/licence-ouverte-open-licence/',
+  },
+  // Sentinel-2 cloudless 2016 — CC BY 4.0, celý svět, ~10 m/px (jen k zapečení).
+  s2: {
+    url: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/${z}/${y}/${x}.jpg`,
+    note: 'Sentinel-2 cloudless © EOX (Copernicus Sentinel 2016)',
+    link: 'https://s2maps.eu',
+  },
+}
+export const ORTHO_URL = IMAGERY.cuzk.url

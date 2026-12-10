@@ -1,0 +1,14 @@
+{
+  "name": "Plzeň",
+  "lon0": 13.156721221175502,
+  "lon1": 13.643278778824499,
+  "lat0": 49.60482238139164,
+  "lat1": 49.88517761860835,
+  "widthM": 35000,
+  "heightM": 31000,
+  "gw": 640,
+  "gh": 576,
+  "hmin": 280,
+  "hmax": 651,
+  "source": "Terrarium (Mapzen / AWS Open Data), zoom 11, řádky od severu"
+}

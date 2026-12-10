@@ -21,22 +21,34 @@ export const BADGES = [
   { id: 'streak7', icon: '🔥', name: 'Série 7 dní', desc: 'Zaleť denní úkol sedm dní po sobě' },
   { id: 'home', icon: '🇨🇿', name: 'Nad domovem', desc: 'Dokonči trať nad Českem' },
   { id: 'brave', icon: '🦅', name: 'Odvážlivec', desc: 'Nasbírej 3 000 bodů za odvahu ve volném letu' },
+  { id: 'field', icon: '🌾', name: 'Polňák', desc: 'Přistaň bezpečně do pole' },
+  { id: 'stamps10', icon: '📒', name: 'Sběratel', desc: 'Nasbírej 10 razítek do Leteckého deníku' },
+  { id: 'stamps50', icon: '📚', name: 'Vášnivý sběratel', desc: 'Nasbírej 50 razítek do Leteckého deníku' },
+  { id: 'set_koruna', icon: '👑', name: 'Koruna hor Česka', desc: 'Přeleť nejvyšší vrcholy čtrnácti pohoří' },
+  { id: 'set_hrady', icon: '🏰', name: 'Hradní pán', desc: 'Přeleť dvanáct slavných hradů' },
+  { id: 'set_zamky', icon: '🏛', name: 'Zámecký pán', desc: 'Přeleť osm slavných zámků' },
+  { id: 'set_raj', icon: '🪨', name: 'Český ráj', desc: 'Přeleť hrady a vyhlídky Českého ráje' },
 ]
 
 // který odznak (odznaky) odemyká který kluzák
 export const GLIDER_UNLOCK = {
   standard: { need: [], hint: '' },
   blanik: { need: ['solo'], hint: 'odemkne První sólo' },
+  orlik: { need: ['stamps10'], hint: 'odemkne 10 razítek v deníku' },
+  vso10: { need: ['streak3'], hint: 'odemkne série 3 dny' },
   racer: { need: ['silver_h', 'silver_d', 'silver_t'], hint: 'odemkne kompletní Stříbrné C' },
 }
 
-const RANKS = [[9, 'Diamantový plachtař'], [6, 'Zlatý plachtař'], [3, 'Stříbrný plachtař'], [1, 'Sólista'], [0, 'Žák']]
+const RANKS = [[12, 'Diamantový plachtař'], [8, 'Zlatý plachtař'], [4, 'Stříbrný plachtař'], [1, 'Sólista'], [0, 'Žák']]
 
 let cache = null
 
 export function profile() {
   if (!cache) {
-    cache = { flights: 0, finishes: 0, badges: {}, streak: { last: '', n: 0, best: 0 }, glider: 'standard', freeBest: 0 }
+    cache = {
+      flights: 0, finishes: 0, badges: {}, streak: { last: '', n: 0, best: 0 }, glider: 'standard', freeBest: 0,
+      stamps: {}, // id místa → datum prvního přeletu (Letecký deník)
+    }
     try { Object.assign(cache, JSON.parse(localStorage.getItem(KEY) || '{}')) } catch { /* rozbitý storage */ }
   }
   return cache
@@ -91,6 +103,7 @@ export function recordFlight(f) {
   if ((st.distM || 0) >= 30000) give('silver_d')
   if ((st.distM || 0) >= 60000) give('gold_d')
   if ((f.ms || 0) >= 15 * 60000) give('silver_t')
+  if (f.landed) give('field')
   if (f.type === 'free') {
     if ((f.prox || 0) > p.freeBest) p.freeBest = Math.round(f.prox)
     if ((f.prox || 0) >= 3000) give('brave')
@@ -107,6 +120,31 @@ export function recordFlight(f) {
       if (p.streak.n >= 3) give('streak3')
       if (p.streak.n >= 7) give('streak7')
     }
+  }
+  save()
+  return BADGES.filter(b => p.badges[b.id] && !had.has(b.id))
+}
+
+// ── Letecký deník ────────────────────────────────────────────────────
+export const hasStamp = id => !!profile().stamps[id]
+export const stampCount = () => Object.keys(profile().stamps).length
+
+/**
+ * Zapíše razítko za přelet místa. Vrátí NOVĚ získané odznaky (sběratelské
+ * a za dokončené sady), nebo null, když už razítko bylo.
+ * @param sets { klíč: { ids: [...] } } — sady z places.js
+ */
+export function addStamp(id, today, sets = {}) {
+  const p = profile()
+  if (p.stamps[id]) return null
+  p.stamps[id] = today
+  const had = new Set(Object.keys(p.badges))
+  const give = b => { if (!p.badges[b]) p.badges[b] = today }
+  const n = Object.keys(p.stamps).length
+  if (n >= 10) give('stamps10')
+  if (n >= 50) give('stamps50')
+  for (const [key, s] of Object.entries(sets)) {
+    if (s.ids.includes(id) && s.ids.every(i => p.stamps[i])) give('set_' + key)
   }
   save()
   return BADGES.filter(b => p.badges[b.id] && !had.has(b.id))

@@ -12,6 +12,9 @@ const ALPS = {
   forest: { hMin: 720, hMax: 2200, coverOnly: false },
   cloud: { base0: 2900, min: 2600, max: 4100 },
   fogTop: 1400,
+  // povrch: zapečený satelitní snímek celé mapy + ostré výřezy IGN za letu
+  // (francouzská strana; jinde zůstane satelit)
+  imagery: { base: 's2', patch: 'ign', gain: 1.55, sat: 1.25, lift: 0.7 },
 }
 // Česko: nížiny i hory do 1600 m. Termika se bere i z roviny (plachtí se
 // tu hlavně v termice nad poli), les jen tam, kde ho ukazuje letecký snímek.
@@ -22,6 +25,8 @@ const CZ = {
   forest: { hMin: 0, hMax: 1350, coverOnly: true, tint: 0x8fa08c },
   cloud: { base0: 1500, min: 1700, max: 2600 },
   fogTop: null, // dopočítá se z nejnižšího místa mapy
+  // povrch: Ortofoto ČR — základ celé mapy (předvolby zapečené) + ostré výřezy za letu
+  imagery: { base: 'cuzk', patch: 'cuzk', gain: 1.6, sat: 1.45, lift: 0.85 },
 }
 
 export const CHAMONIX = {
@@ -109,15 +114,48 @@ export const REGIONS = [
     [49.4282, 15.3655, 'Vyskytná'], [49.5415, 15.3593, 'Humpolec'], [49.5298, 15.2218, 'Želiv'],
     [49.5112, 15.1784, 'Červená Řečice'], [49.3896, 15.2347, 'Rynárec'], [49.4119, 15.2413, 'Skrýšov'],
   ]),
+  // velká města — budovy jsou jen na snímku, ale Hrad a Vltavu pozná každý
+  cz('praha', 'Praha', 'nad Prahou', { lat: 50.075, lon: 14.43 }, [
+    [50.0975, 14.4217, 'Letná'], [50.0908, 14.4017, 'Pražský hrad'], [50.0835, 14.3951, 'Petřínská rozhledna'],
+    [50.0810, 14.4511, 'Žižkovská věž'], [50.0642, 14.4198, 'Vyšehrad'], [50.1164, 14.4129, 'zámek Troja'],
+    [50.0834, 14.3262, 'letohrádek Hvězda'], [50.0803, 14.3876, 'Strahov'], [50.1316, 14.5258, 'letiště Letňany'],
+  ]),
+  cz('brno', 'Brno', 'nad Brnem', { lat: 49.21, lon: 16.60 }, [
+    [49.2375, 16.5561, 'letiště Medlánky'], [49.1945, 16.5994, 'Špilberk'], [49.1911, 16.6074, 'Petrov'],
+    [49.2306, 16.5170, 'Brněnská přehrada'], [49.2566, 16.4620, 'hrad Veveří'], [49.3051, 16.5761, 'Babí lom'],
+    [49.2192, 16.6764, 'Hády'],
+  ]),
+  cz('ostrava', 'Ostrava', 'nad Ostravou', { lat: 49.84, lon: 18.26 }, [
+    [49.8194, 18.2800, 'Dolní Vítkovice'], [49.8305, 18.2994, 'Slezskoostravský hrad'], [49.8417, 18.2917, 'Nová radnice'],
+    [49.8677, 18.2728, 'Landek'], [49.8392, 18.3142, 'halda Ema'], [49.8444, 18.2113, 'Hošťálkovice'],
+    [49.8965, 18.1853, 'zámek Hlučín'],
+  ]),
+  cz('plzen', 'Plzeň', 'nad Plzní', { lat: 49.745, lon: 13.40 }, [
+    [49.7234, 13.4528, 'letiště Letkov'], [49.7475, 13.3776, 'katedrála sv. Bartoloměje'], [49.7469, 13.3878, 'Prazdroj'],
+    [49.6810, 13.4651, 'Radyně'], [49.8028, 13.3415, 'Krkavec'], [49.7673, 13.4305, 'rozhledna Chlum'],
+    [49.7780, 13.3980, 'Bolevecké rybníky'],
+  ]),
 ]
 
-/** Vlastní místo („leť nad svou obcí“): mapa kolem bodu, tratě přes okolní vrchy. */
-export function customRegion(lat, lon, name) {
-  const la = Math.round(lat * 1000) / 1000, lo = Math.round(lon * 1000) / 1000
-  const nm = String(name || 'Vlastní místo').slice(0, 40)
+/**
+ * Mapa kolem obce („leť nad svou obcí“). Klíčem je id obce z GeoNames —
+ * všichni z téže obce tak sdílejí trať, rekordy i žebříček.
+ * @param place { id, name, lat, lon }
+ * @param marks zajímavá místa z places.js — blízká se stanou body tratí
+ *   (brána „hrad Roštejn“ je lepší než „Vrch 612 m“)
+ */
+export function placeRegion(place, marks = []) {
+  const nm = String(place.name || 'Obec').slice(0, 40)
+  const near = marks
+    .filter(m => 'HZRV'.includes(m.type))
+    .map(m => ({ m, d: Math.hypot((m.lon - place.lon) * 71.5, (m.lat - place.lat) * 110.6) }))
+    .filter(o => o.d > 1.2 && o.d < 11)
+    .sort((a, b) => a.d - b.d).slice(0, 16)
+    .map(o => [o.m.lat, o.m.lon, o.m.name])
   return {
-    ...cz(`c${la}_${lo}`, nm, `nad místem ${nm}`, { lat: la, lon: lo }, [[la, lo, nm]]),
-    custom: true,
+    ...cz(`o${place.id}`, nm, `nad obcí ${nm}`, { lat: place.lat, lon: place.lon }, [[place.lat, place.lon, nm], ...near]),
+    custom: true, // výšky i snímek se skládají z dlaždic, nic zapečeného
+    place: { id: place.id, name: nm, lat: place.lat, lon: place.lon },
   }
 }
 
@@ -125,32 +163,25 @@ export const regionById = id => REGIONS.find(r => r.id === id) || null
 
 /** Co oblast potřebuje k opětovnému načtení (nastavení, odkaz na výzvu). */
 export function regionRef(region) {
-  return region.custom
-    ? { lat: region.center.lat, lon: region.center.lon, name: region.name }
+  return region.place ? { o: region.place.id, lat: region.place.lat, lon: region.place.lon, name: region.place.name }
     : { id: region.id }
 }
 
-export function regionFromRef(ref) {
-  if (!ref) return null
-  if (ref.id) return regionById(ref.id)
-  const lat = +ref.lat, lon = +ref.lon
-  if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) < 80 && Math.abs(lon) <= 180) {
-    return customRegion(lat, lon, ref.name)
-  }
-  return null
-}
-
-/** Oblast pro tenhle běh: odkaz (?mapa=rana / ?lat=&lon=&misto=) > uložená volba > Mont Blanc. */
-export function currentRegion() {
+/**
+ * Odkaz na oblast pro tenhle běh: adresa (?mapa=rana / ?obec=3064316 /
+ * ?lat=&lon=) > uložená volba > Mont Blanc. Obce se dohledávají v datech
+ * (places.js), proto se tu vrací jen odkaz a oblast z něj staví main.js.
+ */
+export function currentRef() {
   const q = new URLSearchParams(location.search)
-  const fromUrl = q.has('mapa')
-    ? regionFromRef({ id: q.get('mapa') })
-    : (q.has('lat') ? regionFromRef({ lat: q.get('lat'), lon: q.get('lon'), name: q.get('misto') }) : null)
-  return fromUrl || regionFromRef(settings.get('region')) || CHAMONIX
+  if (q.has('mapa') && regionById(q.get('mapa'))) return { id: q.get('mapa') }
+  if (q.has('obec')) return { o: +q.get('obec') }
+  if (q.has('lat')) return { lat: +q.get('lat'), lon: +q.get('lon'), name: q.get('misto') }
+  return settings.get('region') || { id: CHAMONIX.id }
 }
 
 /** Přepnout oblast = uložit volbu a načíst hru znovu (svět se staví jednou). */
-export function switchRegion(region) {
+export function switchRegion(region, query = '') {
   settings.set('region', regionRef(region))
-  location.href = location.pathname // bez ?mapa= / ?vyzva= z původního odkazu
+  location.href = location.pathname + query // bez ?mapa= / ?vyzva= z původního odkazu
 }

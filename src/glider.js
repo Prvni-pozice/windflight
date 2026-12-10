@@ -33,6 +33,18 @@ export const GLIDERS = {
     kFast: 0.0075, kSlow: 0.012, vTrim: 23, vSpan: 15,
     look: { body: 0xc9ced3, accent: 0x2a5fa8, span: 1.06 },
   },
+  orlik: {
+    id: 'orlik', name: 'VT-116 Orlík', note: 'dřevěná klasika — lehký, obratný, klouzavost 32',
+    vMinSink: 20, vStall: 14.5, vMax: 52, sinkMin: 0.66,
+    kFast: 0.0060, kSlow: 0.011, vTrim: 24, vSpan: 16,
+    look: { body: 0xe9e2c8, accent: 0xc2452d, span: 1.04 },
+  },
+  vso10: {
+    id: 'vso10', name: 'VSO-10 Gradient', note: 'klubový závoďák z Orličan — rychlejší přeskoky, klouzavost 36',
+    vMinSink: 22, vStall: 16, vMax: 60, sinkMin: 0.64,
+    kFast: 0.0046, kSlow: 0.011, vTrim: 27, vSpan: 18,
+    look: { body: 0xf3f1ea, accent: 0x1f7a4a, span: 1 },
+  },
   racer: {
     id: 'racer', name: 'Závodní 18 m', note: 'rychlý a doletí daleko — hůř krouží, dřív se přetáhne',
     vMinSink: 26, vStall: 19, vMax: 68, sinkMin: 0.52,
@@ -94,6 +106,8 @@ export function buildGliderModel({ body = 0xf2f4f6, accent = 0xd03a2c, span = 1,
   return g
 }
 
+const _gn = new THREE.Vector3()
+
 export class Glider {
   constructor(scene, spec = GLIDERS.standard) {
     this.spec = spec
@@ -105,6 +119,7 @@ export class Glider {
     this.vario = 0          // aktuální vertikální rychlost m/s
     this.stalled = 0        // >0 = zbývající čas přetažení
     this.crashed = false
+    this.landed = false     // měkké dosednutí na rovinu = přistání do pole, ne náraz
 
     this._buildModel(scene)
   }
@@ -130,6 +145,7 @@ export class Glider {
     this.stalled = 0
     this._stallSink = 0
     this.crashed = false
+    this.landed = false
     if (this.model) {
       this.model.position.copy(pos)
       this.model.rotation.set(0, 0, 0)
@@ -149,7 +165,7 @@ export class Glider {
    *    rychlost zpět a odezní (žádné skákání nahoru-dolů jako hračka)
    */
   update(dt, input, lift, wind, terrain) {
-    if (this.crashed) return
+    if (this.crashed || this.landed) return
 
     const sp = this.spec
     // účinnost kormidel podle rychlosti (dynamický tlak)
@@ -201,18 +217,32 @@ export class Glider {
     this.pos.z += (-ch * this.v + wind.z) * dt
     this.pos.y += wAir * dt + zoom
 
-    // kolize s terénem
+    // Dotyk se zemí. Plachtař, který nedoletí, sedá do pole — to není
+    // havárie, to je sport. Za přistání se počítá měkké dosednutí
+    // v rozumné rychlosti, s křídly skoro rovně a na rovné ploše.
     const ground = terrain.heightAt(this.pos.x, this.pos.z)
     if (this.pos.y < ground + 1.2) {
       this.pos.y = ground + 1.2
-      this.crashed = true
+      const vz = wAir + zoom / Math.max(dt, 1e-3) // skutečná svislá rychlost (i z potlačení)
+      const flat = terrain.normalAt ? terrain.normalAt(this.pos.x, this.pos.z, _gn).y > 0.985 : false
+      const forest = terrain.coverAt ? terrain.coverAt(this.pos.x, this.pos.z) === 10 : false
+      if (flat && !forest && this.stalled <= 0 && vz > -3.4 && this.v < sp.vStall * 2.4 && Math.abs(this.bank) < 0.3) {
+        this.landed = true
+        this.touchdown = { vz, v: this.v }
+      } else this.crashed = true
     }
 
-    // Vizuální model = skutečná letová poloha.
-    // POZOR na znaménko: nos modelu míří na −z, takže rotateX(+a) ho ZVEDÁ,
-    // kdežto theta > 0 znamená nos DOLŮ (a fyzika podle toho zrychluje).
-    // Bez té mínusky letadlo kreslilo pravý opak toho, co dělalo — hráč
-    // viděl stoupání a přitom zrychloval a padal.
+    this.syncModel()
+  }
+
+  /**
+   * Vizuální model = skutečná letová poloha.
+   * POZOR na znaménko: nos modelu míří na −z, takže rotateX(+a) ho ZVEDÁ,
+   * kdežto theta > 0 znamená nos DOLŮ (a fyzika podle toho zrychluje).
+   * Bez té mínusky letadlo kreslilo pravý opak toho, co dělalo — hráč
+   * viděl stoupání a přitom zrychloval a padal.
+   */
+  syncModel() {
     this.model.position.copy(this.pos)
     this.model.rotation.set(0, 0, 0)
     this.model.rotateY(-this.heading)

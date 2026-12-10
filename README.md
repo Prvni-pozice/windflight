@@ -9,8 +9,9 @@ skutečnými místy. Bez termiky a svahového proudění to nejde — měří se
 ## Tratě a důvody se vracet (10. 12. 2026)
 - **⚡ Sprint** — 3 brány, 3–5 minut, startuje se vysoko a letí hlavně na
   rychlost. **R = okamžitý restart**, i z výsledkovky a po nárazu.
-- **📅 Denní úkol** (jen Mont Blanc) — každý den jiná trať ze zásobníku 10
-  bodů, stejná pro všechny (semínko = datum v Praze). Vlastní denní žebříček
+- **📅 Denní úkol** — každý den jiná trať nad jinou mapou (11 předvoleb se
+  střídá podle data v Praze, `dailyRegionId` v `src/tasks.js`), stejná pro
+  všechny. Karta v menu na správnou mapu přepne. Jeden denní žebříček
   (dnes / včera) a **série dní** 🔥.
 - **🏔 Velký úkol** — původních 5 bran (Brévent → La Flégère → Argentière →
   Plan de l'Aiguille → Chamonix), ~15–20 minut. Drží původní žebříček.
@@ -34,30 +35,84 @@ skutečnými místy. Bez termiky a svahového proudění to nejde — měří se
 Termika se cílovým branám vyhýbá (do cíle se klesá) a všechny tratě oblasti
 sdílejí jedno pole termik (`liftSetup` v `src/tasks.js`).
 
-## Česko (10. 12. 2026)
-Přepínač mapy v menu: šest předvoleb (Raná, Sněžka, Lysá hora, Praděd, Pálava,
-Křemešník) nebo **hledání obce/hory** či **📍 moje poloha** — mapa 35×31 km se
-postaví kolem zvoleného bodu. Změna mapy = uložit volbu a znovu načíst stránku
-(`switchRegion` v `src/regions.js`); odkazem jde i `?mapa=rana` nebo
-`?lat=49.21&lon=15.88&misto=Třebíč`.
+## Česko a „moje obec“ (10. 12. 2026)
+Úvodní obrazovka se ptá **„Nad kterou obcí chceš letět?“** — hledá se v 16 626
+obcích a částech měst (bez háčků, stejnojmenné vsi rozliší nejbližší město),
+nebo **📍 moje poloha**. Mapa 35×31 km se postaví kolem obce. Pod polem jsou
+štítky předvoleb: Raná, Sněžka, Lysá hora, Praděd, Pálava, Křemešník, **Praha,
+Brno, Ostrava, Plzeň** a až na konci Mont Blanc. Změna mapy = uložit volbu
+a znovu načíst stránku (`switchRegion` v `src/regions.js`); odkazem jde
+`?mapa=rana` i `?obec=<id>`.
+- **Obec = id z GeoNames** (`placeRegion`): všichni z téže obce sdílejí trať,
+  rekordy i **žebříček obce** (`o<id>:sprint`). Nejlepší sprint všech dob je
+  **👑 král obce**; v žebříčku je záložka **🏘 Obce** (kde se nalétalo nejvíc).
+  Body tratí jsou okolní hrady, rozhledny a vrchy z dat, zbytek doplní
+  vrchy nalezené v terénu.
+- **Názvy pod křídlem**: „📍 Louny“ (obec, nad kterou letíš) a popisky
+  hradů, rozhleden a vrcholů v krajině (`src/places.js`).
+- **📒 Letecký deník**: 3 132 míst (200 hradů, 993 zámků, 463 rozhleden,
+  1 380 vrcholů, 96 letišť). Přelet do 350 m = razítko, v jakémkoli letu.
+  Mapa Česka se zaplňuje, čtyři sady (Koruna hor Česka, Slavné hrady, Zámky,
+  Český ráj) dávají odznaky, 10 razítek odemyká Orlíka.
+- **🌾 Přistání do pole**: měkké dosednutí na rovinu (ne do lesa, ne
+  v náklonu) není náraz — „přistál jsi u obce X, vozík už jede“. Ve volném
+  letu připíše rozehrané body za odvahu.
+- **🪝 Start navijákem**: volný let nad Českem začíná na zemi, lano tě za
+  22 s vytáhne do 380 m.
+- **České kluzáky**: L-13 Blaník, VT-116 Orlík, VSO-10 Gradient, závodní 18 m.
+- **Odkazy s náhledem**: výzva `/v/<id>` a obec `/o/<id>` vedou přes
+  `api/share.js` — stránka s titulkem a obrázkem pro Facebook / WhatsApp,
+  která hned přesměruje do hry. Náhledem výzvy je výsledková karta ze hry.
+- **Sezóna**: sníh podle skutečné sněhové čáry z Open-Meteo (`snowLine`
+  ve `src/weather.js`); akce 🎄 Vánoční let (20.–26. 12.) a 🔥 Čarodějnice
+  (30. 4.–1. 5.), viz `src/events.js`. Zkouška: `?snih=900`, `?akce=vanoce`.
+
+### Data a licence
 - **Výšky**: dlaždice Terrarium (Mapzen / AWS Open Data, zoom 11 ≈ 49 m/px,
-  bez klíče). Předvolby je mají pro jistotu zapečené v `public/terrain/cz-*.bin`
-  (`node scripts/bake_cz.mjs`), vlastní místa se stahují za běhu.
-- **Povrch**: Ortofoto ČR **© ČÚZK** (otevřená data CC BY 4.0, zoom 13, na
-  slabších zařízeních 12) jako textura terénu; z její barvy se odhaduje les
-  (kam sázet 3D stromy). Za hranicí snímek není — terén se tam barví podle
-  výšky. Uvedení zdroje je v menu i v rohu obrazovky za letu.
-- **Hledání míst**: Open-Meteo geocoding (GeoNames), jen ČR.
-- **Tratě**: předvolby mají pojmenované body (souřadnice ověřené v GeoNames),
-  generátor z nich a z okolních vrchů skládá sprint (~8 km) a velký úkol
-  (~20 km). Vlastní místa letí přes „Vrch 612 m“ — a nemají serverový
-  žebříček (rekord a duch se ukládají v prohlížeči).
-- Pásma termiky, lesa, základny mraků a hladina mlhy jsou data oblasti
+  bez klíče). Předvolby je mají zapečené (`node scripts/bake_cz.mjs`).
+- **Ortofoto ČR © ČÚZK** (otevřená data, CC BY 4.0). Základ celé mapy
+  (zoom 13) mají předvolby zapečený v `public/terrain/cz-*-ortho.jpg`
+  (`python3 scripts/bake_ortho.py`; úprava: mozaika dlaždic oříznutá na
+  mapu), obce si ho skládají z živé služby. Podmínky ověřeny 10. 12. 2026:
+  služba „lze užívat bez omezení komerčně i nekomerčně, pokud rozsah užití
+  není na újmu poskytovatele“, uvádí se „ČÚZK – on-line“ a odkaz na
+  podmínky (je v menu). Výslovné prohlášení, že CC BY 4.0 platí i pro
+  dlaždice služby (a ne jen pro stažená data), ČÚZK nikde nemá — plyne to
+  nepřímo; kdyby vadilo, zapečené snímky jdou znovu sestavit ze služby ATOM.
+- **Obce**: GeoNames (CC BY 4.0). **Místa deníku**: © přispěvatelé
+  OpenStreetMap (ODbL) — hrady a zámky s heslem na Wikipedii, rozhledny,
+  vrcholy nad 450 m, letiště s kódem LK. Vše v `public/data/cz.json`
+  (`python3 scripts/bake_places.py`).
+- Pásma termiky, lesa, základny mraků a zdroje snímků jsou data oblasti
   (`ALPS` / `CZ` v `src/regions.js`); v Česku stoupá i z roviny.
 - Google Maps a Mapy.cz jsme zavrhli: Google 3D dlaždice jsou placené a
-  nedají výškovou mřížku pro fyziku, Mapy.cz chtějí klíč a logo. Stav
-  10. 12. 2026: licenci dlaždicové služby ČÚZK ještě ověřit u ČÚZK (data
-  jsou CC BY 4.0, u samotné služby to jedna diskuse na OSM zpochybňuje).
+  nedají výškovou mřížku pro fyziku, Mapy.cz chtějí klíč a logo.
+
+## Fotorealistický povrch (10. 12. 2026)
+Cíl: aby krajina vypadala jako v leteckém simulátoru, ne jako malovaná mapa.
+- **Základ** = skutečný snímek celé mapy natažený na terén: v Česku ortofoto
+  ČÚZK, nad Mont Blankem **Sentinel-2 cloudless 2016 © EOX** (CC BY 4.0,
+  jednotně přes tři státy, zapečeno v `public/terrain/chamonix-ortho.jpg`).
+  Když se snímek nenačte, zůstane původní malovaný terén.
+- **Ostré výřezy kolem kluzáku** (`src/photo-patch.js`): do plátna 2048² se
+  průběžně dotahují jemnější dlaždice — A ≈ 3 m/px (6 km), B ≈ 0,75 m/px
+  (1,5 km, jen pod 900 m nad zemí). Shader je míchá přes základ; bílá =
+  bez dat (za hranicí). Česko z ČÚZK, Mont Blanc z IGN (jen Francie).
+  Nízká kvalita žádné, střední jen A, vysoká oba.
+- **Procedurální detail** (`src/detail-tex.js`): zblízka se přes fotku
+  násobí struktura podle druhu povrchu, který shader pozná z barvy snímku
+  (tmavá zeleň = koruny stromů, šedá = skála, zbytek tráva a pole).
+- **Stromy v barvě snímku**: šedá textura × barva fotky pod stromem
+  (`Terrain.photoAt`), nad sněhovou čarou ojíněné.
+- **Sníh** se kreslí v shaderu nad sněhovou čarou (roztřepený okraj, méně
+  na stěnách a pod korunami).
+- Ladění vzhledu fotky po oblastech: `imagery: { gain, sat, lift }`
+  v `src/regions.js` (jas ve vrcholech, sytost, prosvětlení stínů).
+- POUČENÍ: (1) barva z fotky je sRGB — do `Color` přes
+  `setRGB(…, SRGBColorSpace)`, jinak stromy vyjdou bledé; (2) ranní mlha
+  s hladinou „nejnižší bod + 260 m“ zatopila celou nížinu kvůli jedné
+  jámě lomu → bere se desetina nejnižšího terénu (`heightPercentile`);
+  (3) CSS pravidlo pro nízký displej musí být až za základními.
 
 ## Čtení vzduchu (jádro hry)
 - **Termika**: sloupce částic + kroužící ptáci + kumulus nad vrcholem stoupáku;
@@ -180,27 +235,31 @@ zatáčení náklonem (opadání roste), přetažení pod ~60 km/h, snos větrem
   uvnitř mapy se zanořuje pod ni, aby nikde neprobleskla.
 - Počasí: Open-Meteo (vítr 850 hPa, oblačnost, teplota), fallback bez API.
 - Slunce dle reálného času (solární výpočet) → termika na osluněných svazích.
-- Žebříček: `api/scores.js` (Vercel KV/Upstash, klíč `windflight-store`),
-  anti-cheat HMAC token, jen jméno (bez e-mailu), **zvlášť pro každou trať**
-  (`task` = `oblast:typ`, např. `chamonix:sprint`; výsledky bez `task` patří
-  původnímu velkému úkolu). Duchové výzev: `api/ghost.js`, klíče
-  `windflight-store-ghost:<id>` s expirací 60 dní, uložit jde jen s platným
-  tokenem kola. Logika obou je v `api/_lib.js` (`handleScores`,
-  `handleGhost`) a volá ji i lokální middleware ve `vite.config.js`
-  (store `data/scores.json`, `data/ghosts/`).
+- Žebříček: `api/scores.js` (Vercel KV/Upstash), anti-cheat HMAC token, jen
+  jméno (bez e-mailu). Každá věc má vlastní klíč s předponou
+  `windflight-store:` — `board:<trať>` (`chamonix:sprint`, `o<id>:sprint`,
+  `daily`; drží posledních 500 výsledků), `obce` (tabulka obcí a králové),
+  `ghost:<id>` a `card:<id>` (výzva a její karta, expirace 60 dní). Starý
+  společný klíč `windflight-store` se jen čte jako velký úkol nad Mont
+  Blankem. Logika je v `api/_lib.js` (`handleScores`, `handleGhost`,
+  `handleShare`) a volá ji i lokální middleware ve `vite.config.js`
+  (soubory v `data/`). **Bez připojeného Upstash vrací API 501** — hra
+  běží, jen bez žebříčků a výzev.
 
 ## Testy (bez prohlížeče)
 `npm test` — směr a režimy ovládání (`tests/controls.test.mjs`, i portrét),
 soulad vstup ↔ fyzika ↔ kresba modelu (`tests/pitch-consistency.test.mjs`),
 generátor tratí nad skutečným terénem všech map (`tests/tasks.test.mjs`)
-a postup pilota, duch a API (`tests/progress.test.mjs`).
-Stub prohlížeče, žádné závislosti navíc.
+postup pilota, duch a API (`tests/progress.test.mjs`) a svět kolem letu —
+hledání obcí, sněhová čára, přistání do pole, poláry kluzáků
+(`tests/world.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
 
 `npm run test:fly` — **doletitelnost**: jednoduchý AI pilot letí každou trať
 každé oblasti nad reálným kódem hry (terén + pole termik + fyzika + brány),
-ve dvou počasích a denní úkol týden dopředu — 42 letů za ~15 s. Když trať
-nedoletí on, je chyba v generátoru tratí nebo v termice. Sprinty mu vycházejí
-na 3–5 min, velké úkoly na 12–27 min. (`DBG=1` vypisuje průběh letu.)
+na všech 11 mapách ve dvou počasích a denní úkol ve třech nejbližších
+kolech — 110 letů za ~40 s. Když trať nedoletí on, je chyba v generátoru
+tratí nebo v termice. Sprinty mu vycházejí na 3–5 min, velké úkoly na
+12–27 min. (`DBG=1` vypisuje průběh letu.)
 
 ## Deploy (Vercel)
 Živě na **https://windflight.vercel.app** — Vercel projekt (preset Vite) je

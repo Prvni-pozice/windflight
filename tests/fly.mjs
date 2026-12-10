@@ -9,7 +9,7 @@
 //           node tests/fly.mjs rana       (jen jedna oblast)
 import { THREE, REGIONS, loadTerrain } from './helpers/world.mjs'
 
-const { buildTasks, liftSetup, addDays } = await import('../src/tasks.js')
+const { buildTasks, liftSetup, addDays, dailyRegionId } = await import('../src/tasks.js')
 const { LiftField } = await import('../src/lift.js')
 const { Glider, GLIDERS, polarSink } = await import('../src/glider.js')
 const { Gates } = await import('../src/gates.js')
@@ -112,10 +112,15 @@ let failed = 0
 for (const region of REGIONS) {
   if (only.length && !only.includes(region.id)) continue
   const terrain = loadTerrain(region)
-  // denní úkol je každý den jiná trať → ověřit týden dopředu, ne jen dnešek
-  const days = region.source === 'baked' ? 7 : 1
-  for (let day = 0; day < days; day++) {
-  const tasks = buildTasks(region, terrain, addDays('2026-12-10', day))
+  // Sprint a velký úkol jsou pevné; denní úkol je pokaždé jiný a na mapu
+  // přijde jednou za 11 dní → ověřit tři nejbližší kola.
+  const dates = ['2026-12-10']
+  for (let d = 0; d < 33; d++) {
+    const date = addDays('2026-12-10', d)
+    if (dailyRegionId(date) === region.id && !dates.includes(date)) dates.push(date)
+  }
+  for (let day = 0; day < dates.length; day++) {
+  const tasks = buildTasks(region, terrain, dates[day])
   for (const wx of WEATHERS) {
     const sunDir = sunDirVector(wx.sun)
     const cond = deriveConditions(wx.w, wx.sun.elevDeg, region.cloud, region.source === 'online' ? terrain.meta.hmax : 0)

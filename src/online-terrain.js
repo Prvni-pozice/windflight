@@ -7,7 +7,7 @@
 // zůstane obarvení podle výšky.
 import {
   bboxAround, tileRange, lonToPx, latToPx, terrariumHeight, resampleHeights,
-  GRID, TERRARIUM_URL, ORTHO_URL,
+  GRID, TERRARIUM_URL, IMAGERY,
 } from './geo.js'
 
 const HEIGHT_Z = 11 // ≈ 49 m/px na 50° s. š. — odpovídá herní mřížce
@@ -60,7 +60,7 @@ async function heightsFromTiles(bbox, z, gw, gh, onTile) {
 }
 
 /** Letecký snímek oblasti do jednoho plátna (bílá = bez dat). */
-async function orthoCanvas(bbox, z, onTile) {
+async function orthoCanvas(bbox, z, urlOf, onTile) {
   const range = tileRange(bbox, z)
   const px0 = lonToPx(bbox.lon0, z), px1 = lonToPx(bbox.lon1, z)
   const py0 = latToPx(bbox.lat1, z), py1 = latToPx(bbox.lat0, z)
@@ -69,7 +69,7 @@ async function orthoCanvas(bbox, z, onTile) {
   const ctx = cv.getContext('2d', { willReadFrequently: true })
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, cv.width, cv.height)
-  const tiles = await loadTiles(ORTHO_URL, range, z, onTile)
+  const tiles = await loadTiles(urlOf, range, z, onTile)
   let ok = 0
   for (const t of tiles) {
     if (!t.img) continue
@@ -80,19 +80,22 @@ async function orthoCanvas(bbox, z, onTile) {
 }
 
 /**
- * Pokrytí odhadnuté ze snímku na mřížce terénu: 0 = bez snímku (za hranicí),
- * 10 = les (tmavá zeleň), 30 = ostatní. Les z toho řídí, kde stojí 3D stromy.
+ * Snímek zmenšený na mřížku terénu:
+ *  cover — pokrytí odhadnuté z barvy: 0 = bez snímku (za hranicí), 10 = les
+ *          (tmavá zeleň), 30 = ostatní. Les řídí, kde stojí 3D stromy.
+ *  rgb   — barva snímku v každé buňce (stromy se obarví podle fotky pod sebou)
  */
-function coverFromOrtho(cv, gw, gh) {
+function gridFromPhoto(cv, gw, gh) {
   const small = document.createElement('canvas')
   small.width = gw; small.height = gh
   const ctx = small.getContext('2d', { willReadFrequently: true })
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(cv, 0, 0, gw, gh)
   const px = ctx.getImageData(0, 0, gw, gh).data
-  const cover = new Uint8Array(gw * gh)
+  const cover = new Uint8Array(gw * gh), rgb = new Uint8Array(gw * gh * 3)
   for (let i = 0; i < gw * gh; i++) {
     const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2]
+    rgb[i * 3] = r; rgb[i * 3 + 1] = g; rgb[i * 3 + 2] = b
     if (r > 243 && g > 243 && b > 243) { cover[i] = 0; continue }
     const lum = 0.3 * r + 0.59 * g + 0.11 * b
     cover[i] = (lum < 78 && g >= r && g > b + 4) ? 10 : 30
@@ -112,16 +115,48 @@ function coverFromOrtho(cv, gw, gh) {
       }
     }
   }
-  return out
+  return { cover: out, rgb }
 }
 
 /**
- * Načte oblast. Výšky předvoleb jsou pro jistotu zapečené v repu
+ * Základní snímek celé mapy: zapečený soubor z vlastního hostingu
+ * (předvolby, viz scripts/bake_ortho.py), jinak složený z dlaždic.
+ * @returns { ortho: plátno | null, cover, rgb }
+ */
+export async function loadPhoto(region, meta, { onProgress = () => {}, orthoZ = 13 } = {}) {
+  const im = region.imagery
+  if (!im) return { ortho: null, cover: null, rgb: null }
+  let ortho = null
+  if (!region.custom) {
+    try {
+      onProgress('Načítám leteckou mapu…')
+      const file = region.source === 'baked' ? region.id : `cz-${region.id}`
+      const img = await loadImage(`/terrain/${file}-ortho.jpg`, 30000)
+      ortho = document.createElement('canvas')
+      ortho.width = img.naturalWidth; ortho.height = img.naturalHeight
+      ortho.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0)
+    } catch { /* soubor chybí → zkusit dlaždice */ }
+  }
+  if (!ortho && IMAGERY[im.base] && im.base !== 's2') {
+    try {
+      let n = 0
+      const r = tileRange(meta, orthoZ)
+      const total = (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1)
+      ortho = await orthoCanvas(meta, orthoZ, IMAGERY[im.base].url,
+        () => onProgress(`Načítám leteckou mapu… ${++n}/${total}`))
+    } catch (e) { console.warn('ortofoto nenačteno:', e) }
+  }
+  if (!ortho) return { ortho: null, cover: null, rgb: null }
+  return { ortho, ...gridFromPhoto(ortho, meta.gw, meta.gh) }
+}
+
+/**
+ * Výšky české oblasti. Předvolby je mají pro jistotu zapečené v repu
  * (public/terrain/cz-<id>.bin) — když AWS nejede, předvolba se stejně načte.
  * @param onProgress (text) → průběh na načítací obrazovku
- * @param orthoZ 12 (rychlé) | 13 (ostré)
+ * @returns { meta, heights }
  */
-export async function loadOnlineTerrain(region, { onProgress = () => {}, orthoZ = 13 } = {}) {
+export async function loadOnlineTerrain(region, { onProgress = () => {} } = {}) {
   const { gw, gh } = GRID
   const bbox = bboxAround(region.center.lat, region.center.lon)
   let res = null
@@ -143,18 +178,9 @@ export async function loadOnlineTerrain(region, { onProgress = () => {}, orthoZ 
   }
   const meta = {
     name: region.name, ...bbox, gw, gh, hmin: res.hmin, hmax: res.hmax,
-    source: 'Terrarium (Mapzen/AWS) + Ortofoto ČR © ČÚZK',
+    source: 'Terrarium (Mapzen/AWS)',
   }
-
-  let ortho = null, cover = null
-  try {
-    let n = 0
-    const r = tileRange(bbox, orthoZ)
-    const total = (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1)
-    ortho = await orthoCanvas(bbox, orthoZ, () => onProgress(`Načítám leteckou mapu… ${++n}/${total}`))
-    if (ortho) cover = coverFromOrtho(ortho, gw, gh)
-  } catch (e) { console.warn('ortofoto nenačteno:', e) }
-  return { meta, heights: res.heights, cover, ortho }
+  return { meta, heights: res.heights }
 }
 
 /** Daleký horizont kolem oblasti (hrubé výšky do ~100 km) — bonus, smí selhat. */

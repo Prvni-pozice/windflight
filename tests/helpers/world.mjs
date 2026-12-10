@@ -18,7 +18,7 @@ globalThis.location ??= { search: '', pathname: '/' }
 
 export const THREE = await import('../../node_modules/three/build/three.module.js')
 const { Terrain } = await import('../../src/terrain.js')
-export const { REGIONS, regionById, customRegion } = await import('../../src/regions.js')
+export const { REGIONS, regionById, placeRegion } = await import('../../src/regions.js')
 
 const root = new URL('../../public/terrain/', import.meta.url)
 

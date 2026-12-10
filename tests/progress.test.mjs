@@ -67,17 +67,35 @@ await test('body za odvahu: rekord a odznak', () => {
   assert.equal(P.profile().freeBest, 3400)
 })
 
+await test('Letecký deník: razítko jen jednou, sběratelské odznaky a dokončená sada', () => {
+  const sets = { hrady: { ids: ['a', 'b'] }, koruna: { ids: ['a', 'x'] } }
+  assert.deepEqual(P.addStamp('a', '2026-12-10', sets), [])
+  assert.equal(P.addStamp('a', '2026-12-11', sets), null)        // podruhé nic
+  assert.equal(P.profile().stamps.a, '2026-12-10')
+  assert.deepEqual(P.addStamp('b', '2026-12-10', sets).map(b => b.id), ['set_hrady'])
+  for (let i = 0; i < 7; i++) P.addStamp('m' + i, '2026-12-10', sets)
+  assert.deepEqual(P.addStamp('m9', '2026-12-10', sets).map(b => b.id), ['stamps10'])
+  assert.equal(P.stampCount(), 10)
+  assert.equal(P.gliderUnlocked('orlik'), true)
+  assert.equal(P.gliderUnlocked('vso10'), false)
+})
+
+await test('přistání do pole dá odznak Polňák, náraz ne', () => {
+  assert.ok(!flight({}).some(b => b.id === 'field'))
+  assert.ok(flight({ landed: true }).some(b => b.id === 'field'))
+})
+
 await test('rekordy po tratích + převzetí starého rekordu velkého úkolu', () => {
   assert.equal(P.getBest('chamonix:sprint'), null)
   localStorage.setItem('windflight-best-ms', '1234567')
   assert.equal(P.getBest('chamonix:race').ms, 1234567)
   P.setBest('chamonix:sprint', { ms: 200000, splits: [1, 2, 3], ghost: 'AAAA' })
   assert.equal(P.getBest('chamonix:sprint').ms, 200000)
-  P.setBest('chamonix:daily:2026-12-09', { ms: 1, splits: [] })
-  P.setBest('chamonix:daily:2026-12-10', { ms: 2, splits: [] })
+  P.setBest('daily:2026-12-09', { ms: 1, splits: [] })
+  P.setBest('daily:2026-12-10', { ms: 2, splits: [] })
   P.pruneDaily('2026-12-10')
-  assert.equal(P.getBest('chamonix:daily:2026-12-09'), null)
-  assert.equal(P.getBest('chamonix:daily:2026-12-10').ms, 2)
+  assert.equal(P.getBest('daily:2026-12-09'), null)
+  assert.equal(P.getBest('daily:2026-12-10').ms, 2)
   assert.equal(P.getBest('chamonix:sprint').ms, 200000)
 })
 
@@ -106,12 +124,11 @@ await test('duch: záznam → base64 → přehrání sedí na původní dráhu',
 
 // ── API ──
 const makeIo = () => {
-  const st = { scores: [] }, ghosts = new Map()
+  const st = new Map()
   return {
-    secret: randomBytes(16).toString('hex'), st, ghosts, // podpisový klíč jen pro tenhle běh
-    load: () => st, save: () => {},
-    getGhost: id => ghosts.get(id) || null,
-    putGhost: (id, o) => ghosts.set(id, o),
+    secret: randomBytes(16).toString('hex'), st, // podpisový klíč jen pro tenhle běh
+    get: k => (st.has(k) ? JSON.parse(st.get(k)) : null),
+    set: (k, v) => { st.set(k, JSON.stringify(v)) },
   }
 }
 // token vydaný před `ageMs` — jako by kolo už tak dlouho běželo
@@ -121,36 +138,67 @@ function oldToken(secret, ageMs) {
   try { return L.signToken(secret) } finally { Date.now = real }
 }
 
-await test('žebříčky jsou oddělené po tratích; starý výsledek bez tratě patří velkému úkolu', async () => {
+await test('žebříčky jsou oddělené po tratích; starý společný žebříček převezme velký úkol', async () => {
   const io = makeIo()
-  io.st.scores.push({ name: 'Stará', ms: 900000, date: L.todayPrague(), weekId: L.isoWeekId(L.todayPrague()), ts: 1 })
-  const post = (task, ms, name) => L.handleScores({ method: 'POST', body: { name, ms, task, token: oldToken(io.secret, ms + 1000) } }, io)
+  io.set('', { scores: [{ name: 'Stará', ms: 900000, date: L.todayPrague(), weekId: L.isoWeekId(L.todayPrague()), ts: 1 }] })
+  const post = (task, ms, name, place) => L.handleScores({ method: 'POST', body: { name, ms, task, place, token: oldToken(io.secret, ms + 1000) } }, io)
   assert.equal((await post('chamonix:sprint', 200000, 'A')).status, 200)
   assert.equal((await post('rana:race', 800000, 'B')).status, 200)
-  assert.equal((await post('chamonix:daily', 500000, 'C')).status, 200)
+  assert.equal((await post('daily', 500000, 'C')).status, 200)
+  assert.equal((await post('praha:sprint', 300000, 'P')).status, 200)
   assert.equal((await post('nesmysl:race', 500000, 'D')).status, 400)
-  assert.equal((await post('rana:daily', 500000, 'D')).status, 400)   // denní úkol je jen nad Mont Blankem
+  assert.equal((await post('rana:daily', 500000, 'D')).status, 400)   // denní úkol má jediný klíč „daily“
+  assert.equal((await post('o12x:sprint', 500000, 'D')).status, 400)
   const board = async task => (await L.handleScores({ method: 'GET', query: { task } }, io)).body
   assert.deepEqual((await board('chamonix:sprint')).cols[1].list.map(e => e.name), ['A'])
   assert.deepEqual((await board('rana:race')).cols[1].list.map(e => e.name), ['B'])
   assert.deepEqual((await board('chamonix:race')).cols[1].list.map(e => e.name), ['Stará'])
   assert.deepEqual((await board(undefined)).cols[1].list.map(e => e.name), ['Stará'])
-  const daily = await board('chamonix:daily')
+  // nový výsledek velkého úkolu staré nezahodí
+  assert.equal((await post('chamonix:race', 850000, 'Nová')).status, 200)
+  assert.deepEqual((await board('chamonix:race')).cols[1].list.map(e => e.name), ['Nová', 'Stará'])
+  const daily = await board('daily')
   assert.deepEqual(daily.cols.map(c => c.title), ['Dnes', 'Včera'])
   assert.deepEqual(daily.cols[0].list.map(e => e.name), ['C'])
   assert.equal(daily.ath, null)
+  assert.deepEqual((await board('chamonix:daily')).cols[0].list.map(e => e.name), ['C']) // starý název klíče
+})
+
+await test('obce: vlastní žebříček, král obce a tabulka nejlétavějších', async () => {
+  const io = makeIo()
+  const post = (task, ms, name, place) => L.handleScores({ method: 'POST', body: { name, ms, task, place, token: oldToken(io.secret, ms + 1000) } }, io)
+  await post('o3064316:sprint', 240000, 'Pepa', 'Telč')
+  await post('o3064316:sprint', 200000, 'Jana', 'Telč')
+  await post('o3064316:race', 900000, 'Pepa', 'Telč<b>')
+  await post('o111:sprint', 300000, 'Olda', 'Lhota')
+  const telc = (await L.handleScores({ method: 'GET', query: { task: 'o3064316:sprint' } }, io)).body
+  assert.equal(telc.ath.name, 'Jana')                         // král = nejlepší sprint všech dob
+  assert.deepEqual(telc.cols[1].list.map(e => e.name), ['Jana', 'Pepa'])
+  const obce = (await L.handleScores({ method: 'GET', query: { obce: '1' } }, io)).body.obce
+  assert.deepEqual(obce.map(o => [o.name, o.flights]), [['Telčb', 3], ['Lhota', 1]]) // jméno pročištěné
+  assert.deepEqual(obce[0].king, { name: 'Jana', ms: 200000 })
+  assert.equal(obce[0].id, 3064316)
+})
+
+await test('žebříček tratě nepřeroste (drží posledních 500 výsledků)', async () => {
+  const io = makeIo()
+  io.set('board:rana:sprint', { scores: Array.from({ length: 500 }, (_, i) => ({ name: 'P' + i, ms: 100000 + i, date: '2026-01-01', weekId: 'x', ts: i })) })
+  await L.handleScores({ method: 'POST', body: { name: 'Nový', ms: 90000, task: 'rana:sprint', token: oldToken(io.secret, 95000) } }, io)
+  const stored = io.get('board:rana:sprint').scores
+  assert.equal(stored.length, 500)
+  assert.equal(stored[499].name, 'Nový')
 })
 
 await test('čas rychlejší, než jak dlouho kolo běží, server odmítne', async () => {
   const io = makeIo()
   const r = await L.handleScores({ method: 'POST', body: { name: 'X', ms: 200000, task: 'chamonix:sprint', token: oldToken(io.secret, 5000) } }, io)
   assert.equal(r.status, 403)
-  assert.equal(io.st.scores.length, 0)
+  assert.equal(io.get('board:chamonix:sprint'), null)
 })
 
 await test('výzva: uložit jde jen platný duch s tokenem, načíst jen podle id', async () => {
   const io = makeIo()
-  const body = { type: 'sprint', region: { id: 'rana' }, name: 'Pepa<script>', ms: 180000, splits: [60000, 120000, 180000], data: 'A'.repeat(400) }
+  const body = { type: 'sprint', region: { id: 'rana' }, name: 'Pepa<script>', ms: 180000, splits: [60000, 120000, 180000], data: 'A'.repeat(400), where: 'nad Českým středohořím' }
   const bad = async extra => (await L.handleGhost({ method: 'POST', body: { ...body, token: oldToken(io.secret, 200000), ...extra } }, io)).status
   const forged = ['x', 'y', 'z'].join('.') // tvar tokenu, ale bez platného podpisu
   assert.equal(await bad({ token: forged }), 403)
@@ -158,6 +206,7 @@ await test('výzva: uložit jde jen platný duch s tokenem, načíst jen podle i
   assert.equal(await bad({ data: 'A'.repeat(L.GHOST_MAX_B64 + 4) }), 400)
   assert.equal(await bad({ type: 'free' }), 400)
   assert.equal(await bad({ region: { id: 'atlantida' } }), 400)
+  assert.equal(await bad({ region: { lat: 49, lon: 15 } }), 400)   // obec bez id
   assert.equal(await bad({ type: 'daily' }), 400)            // denní úkol bez data
   const ok = await L.handleGhost({ method: 'POST', body: { ...body, token: oldToken(io.secret, 200000) } }, io)
   assert.equal(ok.status, 200)
@@ -167,9 +216,41 @@ await test('výzva: uložit jde jen platný duch s tokenem, načíst jen podle i
   assert.deepEqual(got.body.region, { id: 'rana' })
   assert.equal((await L.handleGhost({ method: 'GET', query: { id: '../../etc' } }, io)).status, 400)
   assert.equal((await L.handleGhost({ method: 'GET', query: { id: 'abcdefabcdef' } }, io)).status, 404)
-  // vlastní místo: souřadnice se zaokrouhlí, jméno pročistí
-  const c = await L.handleGhost({ method: 'POST', body: { ...body, region: { lat: 49.123456, lon: 15.987654, name: 'Doma' }, token: oldToken(io.secret, 200000) } }, io)
-  assert.deepEqual(io.ghosts.get(c.body.id).region, { lat: 49.123, lon: 15.988, name: 'Doma' })
+  assert.equal((await L.handleGhost({ method: 'GET', query: { id: ok.body.id, card: '1' } }, io)).status, 404) // bez karty
+  // obec: id + zaokrouhlené souřadnice + pročištěné jméno
+  const c = await L.handleGhost({ method: 'POST', body: { ...body, region: { o: 3064316, lat: 49.184256, lon: 15.452777, name: 'Telč' }, token: oldToken(io.secret, 200000) } }, io)
+  assert.deepEqual(io.get(`ghost:${c.body.id}`).region, { o: 3064316, lat: 49.1843, lon: 15.4528, name: 'Telč' })
+})
+
+await test('výsledková karta: uloží se jen JPEG rozumné velikosti a vydá se jako obrázek', async () => {
+  const io = makeIo()
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64')
+  const body = { type: 'sprint', region: { id: 'rana' }, name: 'Pepa', ms: 180000, data: 'A'.repeat(400) }
+  const up = async card => (await L.handleGhost({ method: 'POST', body: { ...body, card, token: oldToken(io.secret, 200000) } }, io)).body.id
+  const good = await up('data:image/jpeg;base64,' + jpg)
+  const card = await L.handleGhost({ method: 'GET', query: { id: good, card: '1' } }, io)
+  assert.equal(card.status, 200)
+  assert.deepEqual([...card.jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff])
+  for (const badCard of ['data:text/html;base64,' + jpg, 'data:image/jpeg;base64,' + 'A'.repeat(L.CARD_MAX_B64 + 4), '<svg/>']) {
+    const id = await up(badCard) // výzva se uloží, karta ne
+    assert.equal((await L.handleGhost({ method: 'GET', query: { id, card: '1' } }, io)).status, 404)
+  }
+})
+
+await test('stránka s náhledem odkazu: titulek výzvy i obce, nic nebezpečného neprojde', async () => {
+  const io = makeIo()
+  const up = await L.handleGhost({ method: 'POST', body: { type: 'sprint', region: { id: 'rana' }, name: 'Pepa', ms: 192300, data: 'A'.repeat(400), where: 'nad Českým středohořím', token: oldToken(io.secret, 200000) } }, io)
+  const v = (await L.handleShare({ query: { v: up.body.id } }, io, 'https://hra.test')).html
+  assert.match(v, /og:title" content="Pepa: Sprint nad Českým středohořím za 3:12\.3"/)
+  assert.ok(v.includes(`url=/?vyzva=${up.body.id}`))
+  assert.ok(v.includes('og:image" content="https://hra.test/og.jpg"'))  // bez karty obecný obrázek
+  const o = (await L.handleShare({ query: { o: '3064316', n: 'Telč"><script>alert(1)</script>' } }, io, 'https://hra.test')).html
+  assert.ok(o.includes('og:title" content="Proleť se nad obcí Telčscriptalert(1)'), 'jméno obce pročištěné a zkrácené')
+  assert.ok(!o.includes('<script>alert'))
+  assert.ok(o.includes('url=/?obec=3064316'))
+  // neznámé id a nesmysly skončí na úvodní stránce, i bez úložiště
+  const none = (await L.handleShare({ query: { v: '"><img>', o: 'x' } }, null, 'https://hra.test')).html
+  assert.ok(none.includes('url=/"') && !none.includes('<img>'))
 })
 
 console.log(`OK — postup pilota, duch a API (${n} testů)`)

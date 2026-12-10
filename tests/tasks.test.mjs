@@ -2,34 +2,54 @@
 // každý den jiný, a brány musí ležet uvnitř mapy v rozumných rozestupech.
 // Spuštění: node tests/tasks.test.mjs
 import assert from 'node:assert/strict'
-import { REGIONS, regionById, loadTerrain } from './helpers/world.mjs'
+import { REGIONS, regionById, placeRegion, loadTerrain } from './helpers/world.mjs'
 
-const { buildTasks, liftSetup, todayPrague, addDays } = await import('../src/tasks.js')
+const { buildTasks, liftSetup, dailyRegionId, todayPrague, addDays } = await import('../src/tasks.js')
 
 const names = t => t.gates.map(g => g.name).join('>')
 let n = 0
 const test = (name, fn) => { fn(); n++ }
 
 const cham = regionById('chamonix'), chamT = loadTerrain(cham)
+/** Nejbližší den (od zadaného), kdy je denní úkol nad danou mapou. */
+const dayOf = (id, from = '2026-12-10') => {
+  for (let d = 0; d < 40; d++) if (dailyRegionId(addDays(from, d)) === id) return addDays(from, d)
+  throw new Error('mapa nemá denní úkol: ' + id)
+}
 
-test('denní úkol: stejný den = stejná trať, jiný den = jiná', () => {
-  const a = buildTasks(cham, chamT, '2026-12-10').daily
-  const b = buildTasks(cham, chamT, '2026-12-10').daily
-  assert.equal(names(a), names(b))
-  assert.equal(a.key, 'chamonix:daily:2026-12-10')
-  assert.equal(a.boardKey, 'chamonix:daily')
+test('denní úkol se střídá po mapách: každá předvolba přijde na řadu', () => {
   const seen = new Set()
-  for (let d = 0; d < 14; d++) seen.add(names(buildTasks(cham, chamT, addDays('2026-12-10', d)).daily))
-  assert.ok(seen.size >= 8, `za 14 dní jen ${seen.size} různých tratí`)
+  for (let d = 0; d < 11; d++) seen.add(dailyRegionId(addDays('2026-12-10', d)))
+  assert.equal(seen.size, 11)
+  for (const id of seen) assert.ok(regionById(id), id)
+  // všem stejně a nezávisle na tom, kdo se ptá
+  assert.equal(dailyRegionId('2026-12-10'), dailyRegionId('2026-12-10'))
+  assert.notEqual(dailyRegionId('2026-12-10'), dailyRegionId('2026-12-11'))
 })
 
-test('denní úkol končí v Chamonix a má 4 brány', () => {
-  for (let d = 0; d < 30; d++) {
-    const t = buildTasks(cham, chamT, addDays('2026-01-01', d)).daily
-    assert.equal(t.gates.length, 4)
-    assert.equal(t.gates[3].name, 'cíl — Chamonix')
+test('denní úkol existuje jen na mapě, která je na řadě (nebo na vyžádání výzvou)', () => {
+  const d1 = dayOf('chamonix')
+  const t = buildTasks(cham, chamT, d1).daily
+  assert.equal(t.gates.length, 4)
+  assert.equal(t.gates[3].name, 'cíl — Chamonix')
+  assert.equal(t.key, `daily:${d1}`)
+  assert.equal(t.boardKey, 'daily')
+  assert.equal(names(t), names(buildTasks(cham, chamT, d1).daily), 'stejný den = stejná trať')
+  const other = addDays(d1, 1)
+  assert.equal(buildTasks(cham, chamT, other).daily, null)
+  assert.equal(buildTasks(cham, chamT, other, { forceDaily: true }).daily.gates.length, 4)
+})
+
+test('denní úkol nad Mont Blankem je pokaždé jiný', () => {
+  const seen = new Set()
+  for (let k = 0, d = '2026-12-10'; k < 12; k++) {
+    d = dayOf('chamonix', d)
+    const t = buildTasks(cham, chamT, d).daily
     assert.ok(t.lengthM > 6000 && t.lengthM < 19000, `délka ${t.lengthM}`)
+    seen.add(names(t))
+    d = addDays(d, 1)
   }
+  assert.ok(seen.size >= 7, `ve 12 kolech jen ${seen.size} různých tratí`)
 })
 
 test('velký úkol nad Mont Blankem je původní trať (drží starý žebříček)', () => {
@@ -41,14 +61,17 @@ test('velký úkol nad Mont Blankem je původní trať (drží starý žebříč
 test('české předvolby: sprint je krátký, velký úkol delší, vše uvnitř mapy', () => {
   for (const region of REGIONS.filter(r => r.source === 'online')) {
     const terrain = loadTerrain(region)
-    const t = buildTasks(region, terrain)
-    assert.equal(t.daily, null)
+    const day = dayOf(region.id)
+    const t = buildTasks(region, terrain, day)
+    assert.equal(t.daily.gates.length, 4, `${region.id}: denní úkol`)
+    assert.ok(t.daily.lengthM > 6000 && t.daily.lengthM < 19000, `${region.id} denní ${t.daily.lengthM}`)
+    assert.equal(buildTasks(region, terrain, addDays(day, 1)).daily, null)
     assert.equal(t.sprint.gates.length, 3)
     assert.equal(t.race.gates.length, 5)
     assert.ok(t.sprint.lengthM < 11000, `${region.id} sprint ${t.sprint.lengthM}`)
     assert.ok(t.race.lengthM > 15000 && t.race.lengthM < 27000, `${region.id} race ${t.race.lengthM}`)
     assert.equal(names(t.sprint), names(buildTasks(region, terrain).sprint), 'sprint není deterministický')
-    for (const task of [t.sprint, t.race]) {
+    for (const task of [t.sprint, t.race, t.daily]) {
       let prev = task.start
       for (const g of task.gates) {
         assert.ok(g.x > 1000 && g.z > 1000 && g.x < terrain.sizeX - 1000 && g.z < terrain.sizeZ - 1000,
@@ -64,9 +87,23 @@ test('české předvolby: sprint je krátký, velký úkol delší, vše uvnitř
   }
 })
 
+test('mapa obce: klíč podle id obce, okolní hrady a vrchy jsou body tratí', () => {
+  const marks = [
+    { id: 'n1', type: 'H', name: 'hrad Kousek', lat: 49.44, lon: 15.25 },
+    { id: 'n2', type: 'V', name: 'Daleká hora', lat: 49.9, lon: 15.9 },   // 60 km — mimo
+    { id: 'n3', type: 'L', name: 'Letiště', lat: 49.43, lon: 15.24 },      // letiště bránou není
+  ]
+  const r = placeRegion({ id: 3068582, name: 'Pelhřimov', lat: 49.4313, lon: 15.2234 }, marks)
+  assert.equal(r.id, 'o3068582')
+  assert.equal(r.custom, true)
+  assert.deepEqual(r.pois.map(p => p[2]), ['Pelhřimov', 'hrad Kousek'])
+  // stejné výšky jako předvolba Křemešník nejsou — stačí ověřit klíče tratí
+  assert.equal(`${r.id}:sprint`, 'o3068582:sprint')
+})
+
 test('uvítací stoupák neleží nad cílem', () => {
   for (const region of REGIONS) {
-    const s = liftSetup(buildTasks(region, loadTerrain(region)))
+    const s = liftSetup(buildTasks(region, loadTerrain(region), dayOf(region.id)))
     assert.ok(s.forced.length >= 1, region.id)
     for (const f of s.forced) for (const a of s.avoid) assert.ok(Math.hypot(a.x - f.x, a.z - f.z) >= 700)
   }
