@@ -1,0 +1,151 @@
+// profile.js — postup pilota (vše v localStorage, bez účtu):
+//   rekordy a duchové po tratích, odznaky podle skutečných plachtařských
+//   výkonů (stříbrné / zlaté C, diamant), odemčené kluzáky, série denních
+//   úkolů a body za odvahu z volného letu.
+// Čistá logika — testuje se v Node (tests/profile.test.mjs).
+import { addDays } from './tasks.js'
+
+const KEY = 'windflight-profile'
+const BEST_PREFIX = 'wf-best:'
+const LEGACY_BEST = 'windflight-best-ms' // rekord velkého úkolu před zavedením tratí
+
+export const BADGES = [
+  { id: 'solo', icon: '🎓', name: 'První sólo', desc: 'Dokonči jakoukoli trať' },
+  { id: 'silver_h', icon: '🥈', name: 'Stříbrné C · výška', desc: 'Získej 1 000 m převýšení v jednom letu' },
+  { id: 'silver_d', icon: '🥈', name: 'Stříbrné C · přelet', desc: 'Uleť 30 km v jednom letu' },
+  { id: 'silver_t', icon: '🥈', name: 'Stříbrné C · vytrvalost', desc: 'Vydrž 15 minut ve vzduchu' },
+  { id: 'gold_h', icon: '🥇', name: 'Zlaté C · výška', desc: 'Získej 2 000 m převýšení v jednom letu' },
+  { id: 'gold_d', icon: '🥇', name: 'Zlaté C · přelet', desc: 'Uleť 60 km v jednom letu' },
+  { id: 'diamond', icon: '💎', name: 'Diamantový cíl', desc: 'Doleť Velký úkol bez pokračování od brány' },
+  { id: 'streak3', icon: '🔥', name: 'Série 3 dny', desc: 'Zaleť denní úkol tři dny po sobě' },
+  { id: 'streak7', icon: '🔥', name: 'Série 7 dní', desc: 'Zaleť denní úkol sedm dní po sobě' },
+  { id: 'home', icon: '🇨🇿', name: 'Nad domovem', desc: 'Dokonči trať nad Českem' },
+  { id: 'brave', icon: '🦅', name: 'Odvážlivec', desc: 'Nasbírej 3 000 bodů za odvahu ve volném letu' },
+]
+
+// který odznak (odznaky) odemyká který kluzák
+export const GLIDER_UNLOCK = {
+  standard: { need: [], hint: '' },
+  blanik: { need: ['solo'], hint: 'odemkne První sólo' },
+  racer: { need: ['silver_h', 'silver_d', 'silver_t'], hint: 'odemkne kompletní Stříbrné C' },
+}
+
+const RANKS = [[9, 'Diamantový plachtař'], [6, 'Zlatý plachtař'], [3, 'Stříbrný plachtař'], [1, 'Sólista'], [0, 'Žák']]
+
+let cache = null
+
+export function profile() {
+  if (!cache) {
+    cache = { flights: 0, finishes: 0, badges: {}, streak: { last: '', n: 0, best: 0 }, glider: 'standard', freeBest: 0 }
+    try { Object.assign(cache, JSON.parse(localStorage.getItem(KEY) || '{}')) } catch { /* rozbitý storage */ }
+  }
+  return cache
+}
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(cache)) } catch { /* private mode */ }
+}
+
+export function rankName() {
+  const n = Object.keys(profile().badges).length
+  return RANKS.find(([min]) => n >= min)[1]
+}
+
+export function gliderUnlocked(id) {
+  const u = GLIDER_UNLOCK[id]
+  return !!u && u.need.every(b => profile().badges[b])
+}
+
+export function selectedGlider() {
+  const id = profile().glider
+  return gliderUnlocked(id) ? id : 'standard'
+}
+
+export function selectGlider(id) {
+  if (!gliderUnlocked(id)) return false
+  profile().glider = id
+  save()
+  return true
+}
+
+/** Platná série k dnešku (0, pokud včera ani dnes nic). */
+export function streakNow(today) {
+  const s = profile().streak
+  return (s.last === today || s.last === addDays(today, -1)) ? s.n : 0
+}
+
+export function dailyDoneToday(today) { return profile().streak.last === today }
+
+/**
+ * Zapíše dokončený let (i náraz) a vrátí NOVĚ získané odznaky.
+ * @param f { type, online, finished, scoring, ms, stats:{gain, distM}, prox, today }
+ */
+export function recordFlight(f) {
+  const p = profile()
+  const had = new Set(Object.keys(p.badges))
+  const give = id => { if (!p.badges[id]) p.badges[id] = f.today }
+  p.flights++
+  const st = f.stats || {}
+  if ((st.gain || 0) >= 1000) give('silver_h')
+  if ((st.gain || 0) >= 2000) give('gold_h')
+  if ((st.distM || 0) >= 30000) give('silver_d')
+  if ((st.distM || 0) >= 60000) give('gold_d')
+  if ((f.ms || 0) >= 15 * 60000) give('silver_t')
+  if (f.type === 'free') {
+    if ((f.prox || 0) > p.freeBest) p.freeBest = Math.round(f.prox)
+    if ((f.prox || 0) >= 3000) give('brave')
+  }
+  if (f.finished) {
+    p.finishes++
+    give('solo')
+    if (f.online) give('home')
+    if (f.type === 'race' && f.scoring) give('diamond')
+    if (f.type === 'daily' && f.scoring && p.streak.last !== f.today) {
+      p.streak.n = p.streak.last === addDays(f.today, -1) ? p.streak.n + 1 : 1
+      p.streak.last = f.today
+      p.streak.best = Math.max(p.streak.best, p.streak.n)
+      if (p.streak.n >= 3) give('streak3')
+      if (p.streak.n >= 7) give('streak7')
+    }
+  }
+  save()
+  return BADGES.filter(b => p.badges[b.id] && !had.has(b.id))
+}
+
+// ── rekordy a duchové po tratích ─────────────────────────────────────
+/** @returns { ms, splits:[ms…], ghost: base64|undefined } | null */
+export function getBest(key) {
+  try {
+    const raw = localStorage.getItem(BEST_PREFIX + key)
+    if (raw) return JSON.parse(raw)
+    if (key === 'chamonix:race') {
+      const old = parseInt(localStorage.getItem(LEGACY_BEST), 10)
+      if (old > 0) return { ms: old, splits: [] }
+    }
+  } catch { /* nic */ }
+  return null
+}
+
+export function setBest(key, best) {
+  try {
+    localStorage.setItem(BEST_PREFIX + key, JSON.stringify(best))
+  } catch {
+    // plné úložiště: rekord bez ducha je lepší než žádný
+    try { localStorage.setItem(BEST_PREFIX + key, JSON.stringify({ ms: best.ms, splits: best.splits })) } catch { /* nic */ }
+  }
+}
+
+/** Duchové starých denních úkolů už nejsou k ničemu — uklidit. */
+export function pruneDaily(today) {
+  try {
+    const drop = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(BEST_PREFIX) && k.includes(':daily:') && !k.endsWith(today)) drop.push(k)
+    }
+    drop.forEach(k => localStorage.removeItem(k))
+  } catch { /* nic */ }
+}
+
+/** Jen pro testy: zahodit paměť mezi scénáři. */
+export function _resetCache() { cache = null }

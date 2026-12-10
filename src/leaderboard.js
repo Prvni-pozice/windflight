@@ -1,6 +1,6 @@
-// leaderboard.js — klient žebříčku: GET/POST /api/scores. Jméno hráče
-// v localStorage. Server je lokální Vite middleware (VPS) nebo Vercel
-// funkce — stejné relativní URL.
+// leaderboard.js — klient API: žebříček po tratích (/api/scores) a duchové
+// pro výzvy kamarádům (/api/ghost). Jméno hráče v localStorage. Server je
+// lokální Vite middleware (VPS) nebo Vercel funkce — stejné relativní URL.
 const NAME_KEY = 'windflight-name'
 
 export function getSavedName() {
@@ -10,28 +10,39 @@ export function saveName(name) {
   localStorage.setItem(NAME_KEY, name)
 }
 
-export async function fetchBoard() {
-  const r = await fetch('/api/scores')
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  return r.json()
+async function api(url, opts) {
+  const r = await fetch(url, opts)
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
+  return data
+}
+
+const post = body => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+/** @param task klíč tratě „oblast:typ“ (např. chamonix:sprint) */
+export function fetchBoard(task) {
+  return api(`/api/scores?task=${encodeURIComponent(task)}`)
 }
 
 // Podepsaný token na začátku kola — server jím ověří platnost času.
 export async function requestSession() {
-  const r = await fetch('/api/scores?session=1')
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  const d = await r.json()
-  return d.token || null
+  return (await api('/api/scores?session=1')).token || null
 }
 
-// ms = celkový čas hledání fotek; server jej ověří proti tokenu.
-export async function submitScore(name, ms, token) {
-  const r = await fetch('/api/scores', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, ms, token }),
-  })
-  const data = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
-  return data
+// ms = čas letu; server jej ověří proti tokenu.
+export function submitScore(name, ms, token, task) {
+  return api('/api/scores', post({ name, ms, token, task }))
+}
+
+/** Uloží ducha doletěného kola, vrátí id výzvy. */
+export async function uploadGhost(payload) {
+  return (await api('/api/ghost', post(payload))).id
+}
+
+export function fetchGhost(id) {
+  return api(`/api/ghost?id=${encodeURIComponent(id)}`)
 }

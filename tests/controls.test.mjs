@@ -23,7 +23,9 @@ globalThis.addEventListener = () => {}
 globalThis.document = { getElementById: () => null }
 globalThis.performance = { now: () => 0 }
 globalThis.screen = { orientation: { angle: 90 } } // telefon na šířku
-globalThis.navigator = { getGamepads: () => [] }
+// Node ≥ 21 má vlastní `navigator` jen s getterem — obyčejné přiřazení by spadlo
+const setNavigator = value => Object.defineProperty(globalThis, 'navigator', { value, configurable: true })
+setNavigator({ getGamepads: () => [] })
 globalThis.window = globalThis
 
 const { FlightControls } = await import('../src/controls.js')
@@ -164,12 +166,12 @@ function fresh() {
   }
   // gamepad: páčka k sobě (axes[1] > 0) = přitáhnout
   {
-    globalThis.navigator = { getGamepads: () => [{ axes: [0, 1] }] }
+    setNavigator({ getGamepads: () => [{ axes: [0, 1] }] })
     const c = desktop()
     assert.ok(c.getInput().pitch < -0.1, 'páčka k sobě musí zvedat nos')
     c.setInvertY(true)
     assert.ok(c.getInput().pitch > 0.1, 'po ⇅ dává páčka k sobě nos dolů')
-    globalThis.navigator = { getGamepads: () => [] }
+    setNavigator({ getGamepads: () => [] })
   }
 }
 

@@ -147,12 +147,24 @@ export class LiftField {
     return tex
   }
 
-  /** routePoints: [{x,z}] — trať; podél ní jsou zaručené „domovské" termiky. */
-  constructor(scene, terrain, cond, sunDir, routePoints = [], seed = 20260801) {
+  /**
+   * routePoints: [{x,z}] — body všech tratí oblasti; podél nich jsou zaručené
+   *   „domovské" termiky.
+   * opts.thermal / opts.ridge — výšková pásma oblasti (viz regions.js)
+   * opts.forced: [{x,z}] — termiky přesně na daném místě (uvítací stoupák
+   *   před nosem po startu, ať nováček nespadne dřív, než pochopí hru)
+   */
+  constructor(scene, terrain, cond, sunDir, routePoints = [], opts = {}, seed = 20260801) {
     this.terrain = terrain
     this.cond = cond          // {thermalStrength, cloudBase, windVec}
     this.sunDir = sunDir
     this.routePoints = routePoints
+    this.tp = opts.thermal || { hMin: 900, hMax: 3100, hOpt: 1900, hSpan: 2400, minSlope: 0.08, flat: 0 }
+    this.rp = opts.ridge || { hMin: 1100, hMax: 3400 }
+    this.forced = opts.forced || []
+    // místa, kde stoupák NEchceme: cílové brány — do cíle se klesá a jádro
+    // termiky přesně nad ním by z doletu dělalo přetahovanou s variometrem
+    this.avoid = opts.avoid || []
     this.group = new THREE.Group()
     this.time = 0
     const rng = mulberry32(seed)
@@ -173,12 +185,16 @@ export class LiftField {
       const x = 1500 + rng() * (t.sizeX - 3000)
       const z = 1500 + rng() * (t.sizeZ - 3000)
       const h = t.heightAt(x, z)
-      if (h < 900 || h > 3100) continue
+      const tp = this.tp
+      if (h < tp.hMin || h > tp.hMax) continue
       const { slope, aspect } = t.slopeAspect(x, z)
-      if (slope < 0.08) continue
+      if (slope < tp.minSlope) continue
       // svah kouká ke slunci → dobrý sběrač; aspect je směr po svahu dolů
       const facing = Math.cos(aspect - sunAz)
-      const score = facing * Math.min(0.5, slope) * (1 - Math.abs(h - 1900) / 2400)
+      // `flat` > 0: stoupá to i z roviny (česká pole), svah ke slunci je bonus
+      const hTerm = tp.hSpan ? 1 - Math.abs(h - tp.hOpt) / tp.hSpan : 1
+      const score = (tp.flat + facing * Math.min(0.5, slope)) * hTerm
+      if (this.avoid.some(a => Math.hypot(a.x - x, a.z - z) < 700)) continue
       if (score > 0.03) candidates.push({ x, z, h, score })
     }
     candidates.sort((a, b) => b.score - a.score)
@@ -195,16 +211,34 @@ export class LiftField {
       })
     }
 
+    // 0) vynucené termiky (uvítací stoupák před startem)
+    for (const f of this.forced) {
+      add({ x: f.x, z: f.z, h: t.heightAt(f.x, f.z) }, 1.25)
+      this.thermals[this.thermals.length - 1].birds = true
+    }
+
     // 1) DOMOVSKÉ termiky podél trati: u každého bodu trati a mezilehu
     //    najdi nejlepšího kandidáta do 1 500 m — trať je tím vždy letitelná,
     //    hráč je jen musí umět najít a využít.
+    // routePoints smí být i víc tratí za sebou (pole polí) — sprint, velký
+    // úkol a denní úkol sdílejí jedno pole termik
+    const routes = Array.isArray(this.routePoints[0]) ? this.routePoints : [this.routePoints]
     const anchors = []
-    for (let i = 0; i < this.routePoints.length; i++) {
-      anchors.push(this.routePoints[i])
-      if (i + 1 < this.routePoints.length) {
-        const a = this.routePoints[i], b = this.routePoints[i + 1]
-        if (Math.hypot(b.x - a.x, b.z - a.z) > 2600) {
-          anchors.push({ x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 })
+    const pushAnchor = p => {
+      if (!anchors.some(q => Math.hypot(q.x - p.x, q.z - p.z) < 700)) anchors.push(p)
+    }
+    for (const route of routes) {
+      for (let i = 0; i < route.length; i++) {
+        // cíl (poslední bod) kotvu nedostává — tam už výšku nepotřebuješ
+        if (i < route.length - 1 || route.length === 1) pushAnchor(route[i])
+        if (i + 1 < route.length) {
+          const a = route[i], b = route[i + 1]
+          const d = Math.hypot(b.x - a.x, b.z - a.z)
+          // mezilehlé kotvy po ~2,6 km — dlouhý úsek nesmí zůstat bez stoupáku
+          const n = Math.floor(d / 2600)
+          for (let k = 1; k <= n; k++) {
+            pushAnchor({ x: a.x + (b.x - a.x) * k / (n + 1), z: a.z + (b.z - a.z) * k / (n + 1) })
+          }
         }
       }
     }
@@ -227,7 +261,7 @@ export class LiftField {
 
     // 2) zbytek mapy — volná krajina (ať se dá létat i mimo trať)
     for (const c of candidates) {
-      if (this.thermals.length >= 64) break
+      if (this.thermals.length >= MAX_THERMALS) break
       if (this.thermals.some(q => Math.hypot(q.x - c.x, q.z - c.z) < 880)) continue
       add(c)
     }
@@ -409,7 +443,7 @@ export class LiftField {
         const upslope = -(wind.x * n.x + wind.z * n.z)
         if (upslope < 1.4) continue
         const h = t.heightAt(gx, gz)
-        if (h < 1100 || h > 3400) continue
+        if (h < this.rp.hMin || h > this.rp.hMax) continue
         // směr po svahu nahoru (proti gradientu)
         const len = Math.hypot(n.x, n.z) || 1
         this.ridgeSites.push({
@@ -510,5 +544,6 @@ export class LiftField {
   }
 }
 
+const MAX_THERMALS = 72
 const _nrm = new THREE.Vector3()
 const _tmp = new THREE.Vector3()

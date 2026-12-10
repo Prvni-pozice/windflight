@@ -1,5 +1,9 @@
 # Windflight — zadání pro znovupostavení
 
+> **Stav:** zadání popisuje hru k 28. 8. 2026. Rozšíření z 10. 12. 2026
+> (sprint, denní úkol, duch a výzvy, pilotní průkaz, kluzáky, body za odvahu,
+> mapy Česka z online dlaždic) tu ještě není — je popsané v `README.md`.
+
 Specifikace browserové 3D hry o plachtění nad reálným terénem Chamonix.
 Napsaná tak, aby podle ní šlo projekt postavit znovu od nuly — bez přístupu
 k původnímu kódu.

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Windflight — větroněm nad Mont Blankem</title>
+  <title>Windflight — větroněm nad Mont Blankem i nad Českem</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {
@@ -24,13 +24,24 @@
 
     .overlay {
       position: fixed; inset: 0; z-index: 20;
-      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      display: flex; flex-direction: column; align-items: center;
       background: rgba(8, 18, 30, 0.82);
       color: #eaf3fb; text-align: center; padding: 24px;
       backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
       overflow-y: auto;
     }
     .overlay.hidden { display: none; }
+    /* svislé vystředění dvěma pružnými vycpávkami: když se obsah nevejde
+       (telefon na šířku), smrsknou se na nulu a jde odrolovat až nahoru —
+       s justify-content: center by horní část zmizela mimo obrazovku */
+    .overlay::before, .overlay::after { content: ''; flex: 1 0 0px; }
+    @media (max-height: 480px) {
+      .overlay { padding: 12px; }
+      .overlay h1 { font-size: 1.7rem; margin-bottom: 2px; }
+      .weather-line { margin-bottom: 10px; }
+      .task-cards { margin-bottom: 10px; }
+      .overlay .task-card { padding: 8px 14px; }
+    }
     .overlay h1 {
       font-size: clamp(2.1rem, 8vw, 3.8rem); letter-spacing: 0.05em;
       background: linear-gradient(180deg, #cfe8ff, #4aa3e8);
@@ -66,6 +77,73 @@
       padding: 10px !important; margin-top: 10px; cursor: pointer;
       text-decoration: underline; text-underline-offset: 3px;
     }
+
+    /* výběr mapy a kluzáku, karty tratí, výzva, pilot */
+    .row-selects { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-bottom: 14px; }
+    .row-selects select, .place input {
+      font: inherit; font-size: 0.95rem; padding: 9px 12px; border-radius: 10px;
+      background: rgba(10, 22, 36, 0.8); color: #eaf3fb;
+      border: 1px solid rgba(255, 255, 255, 0.22); max-width: 82vw;
+    }
+    .place { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 14px; max-width: 560px; }
+    .place.hidden, .challenge.hidden { display: none; }
+    .place input { width: 230px; outline: none; -webkit-user-select: text; user-select: text; }
+    .overlay .mini-btn {
+      font-size: 0.92rem; font-weight: 600; padding: 9px 16px; border-radius: 10px; box-shadow: none;
+    }
+    #place-results { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+    .overlay .place-hit {
+      font-size: 0.92rem; font-weight: 500; padding: 8px 14px; border-radius: 10px; box-shadow: none;
+      background: rgba(255, 255, 255, 0.08); color: #eaf3fb; border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    .task-cards { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-bottom: 18px; }
+    .overlay .task-card {
+      display: flex; flex-direction: column; gap: 3px; align-items: center; min-width: 150px;
+      font-size: 1rem; font-weight: 600; padding: 12px 16px; border-radius: 14px; box-shadow: none;
+      background: rgba(255, 255, 255, 0.06); color: #eaf3fb; border: 2px solid rgba(255, 255, 255, 0.14);
+    }
+    .overlay .task-card.sel { border-color: #4aa3e8; background: rgba(74, 163, 232, 0.2); }
+    .overlay .task-card.hidden { display: none; }
+    .task-card small { font-weight: 400; opacity: 0.7; font-size: 0.78rem; }
+    .task-card .tc-best { font-size: 0.8rem; color: #9fd0f5; min-height: 1.1em; font-variant-numeric: tabular-nums; }
+    .challenge {
+      margin-bottom: 14px; padding: 10px 20px; border-radius: 14px; max-width: 520px;
+      background: rgba(255, 196, 77, 0.14); border: 1px solid rgba(255, 196, 77, 0.5); color: #ffe2a6;
+    }
+    .pilot-line { margin-top: 14px; font-size: 0.92rem; opacity: 0.85; }
+    .menu-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 10px; }
+    .attribution { margin-top: 8px; font-size: 0.72rem; opacity: 0.5; }
+    #attrib {
+      position: fixed; left: 8px; bottom: 4px; z-index: 9; pointer-events: none;
+      font-size: 0.62rem; color: rgba(255, 255, 255, 0.55); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+    }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 6px; }
+    .overlay .tabs button {
+      font-size: 0.9rem; font-weight: 600; padding: 8px 16px; border-radius: 999px; box-shadow: none;
+      background: rgba(255, 255, 255, 0.08); color: #eaf3fb; border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    .overlay .tabs button.sel { background: linear-gradient(180deg, #cfe8ff, #4aa3e8); color: #082137; }
+    .badge-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; text-align: left; max-width: min(520px, 92vw); }
+    .badge-list .badge {
+      display: grid; grid-template-columns: 2em 1fr; gap: 2px 8px; padding: 8px 12px; border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); opacity: 0.5;
+    }
+    .badge-list .badge.have { opacity: 1; border-color: rgba(125, 255, 176, 0.45); }
+    .badge-list .badge .ic { grid-row: span 2; font-size: 1.4rem; align-self: center; }
+    .badge-list .badge small { opacity: 0.7; font-size: 0.8rem; }
+    #new-badges { color: #7dffb0; font-weight: 600; margin: 4px 0; }
+    #new-badges:empty, #rival-line:empty, #crash-prox:empty { display: none; }
+    #rival-line { margin: 4px 0 8px; font-weight: 600; color: #ffe2a6; }
+    #crash-prox { margin: 6px 0; font-weight: 600; color: #ffe2a6; }
+    #share-url {
+      font: inherit; font-size: 0.85rem; width: min(420px, 86vw); padding: 8px 12px; border-radius: 10px;
+      background: rgba(10, 22, 36, 0.6); color: #eaf3fb; border: 1px solid rgba(255, 255, 255, 0.25);
+      text-align: center; -webkit-user-select: text; user-select: text;
+    }
+    #share-url.hidden, #card-link.hidden { display: none; }
+    #card-link { color: #9fd0f5; font-weight: 600; font-size: 1rem; padding: 10px; }
+    #gate-flash.ahead { color: #7dffb0; }
+    #gate-flash.behind { color: #ff9c8f; text-shadow: 0 2px 18px rgba(255, 106, 90, 0.6); }
 
     .board-cols { display: flex; gap: 40px; flex-wrap: wrap; justify-content: center; margin: 10px 0 18px; }
     .board-col h2 { font-size: 1.05rem; margin-bottom: 10px; opacity: 0.85; }
@@ -325,38 +403,75 @@
   </style>
 </head>
 <body>
-  <div id="loading">Načítám Alpy… ⛰</div>
+  <div id="loading">Načítám… ⛰</div>
 
   <div id="start-screen" class="overlay">
     <h1>WINDFLIGHT 🪂</h1>
-    <div class="subtitle">Větroněm nad Mont Blankem — proleť všech <span class="gate-n">…</span> bran</div>
+    <div class="subtitle" id="start-sub">Větroněm nad Mont Blankem</div>
     <div class="weather-line" id="weather-line">…</div>
+    <div class="challenge hidden" id="challenge-box"></div>
+    <div class="row-selects">
+      <select id="region-sel" aria-label="Mapa"></select>
+      <select id="glider-sel" aria-label="Kluzák"></select>
+    </div>
+    <div class="place hidden" id="place-box">
+      <input id="place-input" maxlength="60" placeholder="Obec nebo hora v Česku" autocomplete="off" />
+      <button class="mini-btn" id="place-go">Hledat</button>
+      <button class="mini-btn" id="place-geo">📍 Moje poloha</button>
+      <div id="place-results"></div>
+    </div>
+    <div class="task-cards" id="task-cards">
+      <button class="task-card" data-task="sprint"><span>⚡ Sprint</span><small></small><span class="tc-best"></span></button>
+      <button class="task-card" data-task="daily"><span>📅 Denní úkol</span><small></small><span class="tc-best"></span></button>
+      <button class="task-card" data-task="race"><span>🏔 Velký úkol</span><small></small><span class="tc-best"></span></button>
+    </div>
+    <button id="start-btn">▶&nbsp; Vzlétnout</button>
+    <button class="link-btn" id="free-btn">🕊 Volný let — sbírej body za odvahu</button>
+    <div class="pilot-line" id="pilot-line"></div>
+    <div class="board-mini" id="start-top3"></div>
+    <div class="menu-links">
+      <button class="link-btn" id="board-link">🏆 Žebříček</button>
+      <button class="link-btn" id="pilot-link">🎖 Pilotní průkaz</button>
+      <button class="link-btn" id="help-link">❓ Jak se létá</button>
+      <button class="link-btn" id="settings-link">⚙ Nastavení</button>
+    </div>
+    <div class="attribution" id="attribution"></div>
+  </div>
+
+  <div id="help-overlay" class="overlay hidden">
+    <h1>❓ Jak se létá</h1>
     <div class="instructions">
-      <b>Myš/šipky nefungují na výkon — větroň nemá motor.</b> Výšku bereš z přírody:<br>
-      🌡 <b>termika</b> — sloupce stoupajícího vzduchu nad osluněnými svahy (hledej víry částic, kroužící ptáky a kumuly nad nimi)<br>
+      <b>Větroň nemá motor.</b> Výšku bereš z přírody:<br>
+      🌡 <b>termika</b> — sloupce stoupajícího vzduchu nad osluněnými svahy a poli (hledej víry částic, kroužící ptáky a kumuly nad nimi)<br>
       ⛰ <b>svahové proudění</b> — vítr opřený do svahu zvedá podél návětrných hřebenů<br><br>
       <b>Desktop:</b> ←→ zatáčky, <b>↓ přitáhneš (stoupáš), ↑ potlačíš</b> — jako knipl,
-      stejně jako tažení myší nebo páčka gamepadu · R restart · TAB mapa · ESC pauza · C kokpit<br>
+      stejně jako tažení myší nebo páčka gamepadu · <b>R okamžitý restart</b> · TAB mapa · ESC pauza · C kokpit<br>
       <b>Mobil:</b> náklon telefonu, nebo <b>✋ knipl prstem</b> — přepneš tlačítkem vpravo dole.
       Náklon k sobě = přitažení (stoupáš). Tlačítko <b>⇅</b> (na PC ⚙ Nastavení)
       směr obrátí pro všechno ovládání, dvojklep rekalibruje držení telefonu.<br>
       <span class="tip">⚠ Pod ~60 km/h přetažení. V zatáčce klesáš rychleji. Variometr pípá ve stoupání.<br>
-      U brány dole svítí <b>doklouzání</b>: ▲ +180 m = doletíš s rezervou, ▼ = tolik ti chybí (⛰ = brzdí tě hřeben).</span>
+      U brány dole svítí <b>doklouzání</b>: ▲ +180 m = doletíš s rezervou, ▼ = tolik ti chybí (⛰ = brzdí tě hřeben).<br>
+      👻 Průsvitný kluzák je <b>duch</b> tvého rekordu — u každé brány vidíš, o kolik vedeš nebo ztrácíš.</span>
     </div>
-    <button id="start-btn">▶&nbsp; Vzlétnout</button>
-    <button class="link-btn" id="free-btn">🕊 Volný let (trénink bez bran)</button>
-    <div class="best-line" id="start-best"></div>
-    <div class="board-mini" id="start-top3"></div>
-    <button class="link-btn" id="board-link">🏆 Žebříček pilotů →</button>
-    <button class="link-btn" id="settings-link">⚙ Nastavení</button>
+    <button id="help-close">Zavřít</button>
+  </div>
+
+  <div id="pilot-overlay" class="overlay hidden">
+    <h1>🎖 Pilotní průkaz</h1>
+    <div class="subtitle" id="pilot-rank"></div>
+    <div class="badge-list" id="badge-list"></div>
+    <div class="muted" id="pilot-gliders"></div>
+    <button id="pilot-close" style="margin-top: 14px;">Zavřít</button>
   </div>
 
   <div id="win-overlay" class="overlay hidden">
     <h1>🏁 V cíli!</h1>
-    <div class="subtitle">Všech <span class="gate-n">…</span> bran proletěno</div>
+    <div class="subtitle" id="win-sub"></div>
     <div class="final-time" id="final-time">0:00.0</div>
     <div class="weather-line" id="win-cond"></div>
     <div id="record-badge">🏆 Nový osobní rekord!</div>
+    <div id="rival-line"></div>
+    <div id="new-badges"></div>
     <div class="stats-grid" id="win-stats"></div>
     <div class="save-score" id="save-score">
       <input id="player-name" maxlength="24" placeholder="Tvoje jméno" autocomplete="nickname" />
@@ -365,21 +480,30 @@
     <div id="save-status"></div>
     <div class="board-mini" id="win-board"></div>
     <button id="retry-btn" style="margin-top: 18px;">↻&nbsp; Letět znovu</button>
+    <button class="link-btn" id="share-btn">⚔ Vyzvat kamaráda — pošli mu svého ducha</button>
+    <input id="share-url" class="hidden" readonly />
+    <a id="card-link" class="hidden" download="windflight.jpg">📸 Uložit kartu s výsledkem</a>
+    <button class="link-btn" id="win-menu-btn">☰ Menu</button>
   </div>
 
   <div id="crash-overlay" class="overlay hidden">
     <h1>💥 Tvrdé přistání</h1>
     <div class="subtitle" id="crash-info"></div>
     <div class="muted" id="crash-tip" style="max-width:420px; margin-bottom:8px;"></div>
-    <button id="crash-retry-btn" style="margin-top: 10px;">↻&nbsp; Letět znovu</button>
+    <div id="crash-prox"></div>
+    <div id="crash-badges" style="color:#7dffb0; font-weight:600;"></div>
+    <button id="crash-retry-btn" style="margin-top: 10px;">↻&nbsp; Letět znovu <small style="opacity:.6">(R)</small></button>
     <button class="link-btn" id="crash-continue-btn">⤴ Pokračovat od poslední brány (mimo žebříček)</button>
+    <button class="link-btn" id="crash-menu-btn">☰ Menu</button>
   </div>
 
   <div id="board-overlay" class="overlay hidden">
     <h1>🏆 Žebříček pilotů</h1>
+    <div class="tabs" id="board-tabs"></div>
+    <div class="muted" id="board-task"></div>
     <div class="board-cols">
-      <div class="board-col"><h2>Tento týden</h2><ol id="board-week"></ol></div>
-      <div class="board-col"><h2>Všech dob</h2><ol id="board-alltime"></ol></div>
+      <div class="board-col"><h2 id="board-t0"></h2><ol id="board-l0"></ol></div>
+      <div class="board-col"><h2 id="board-t1"></h2><ol id="board-l1"></ol></div>
     </div>
     <div class="ath-line" id="board-ath"></div>
     <div class="muted">Při stejném čase je výš dřívější výsledek.</div>
@@ -411,7 +535,8 @@
   <div id="gate-marker"><span class="ring">⭘</span></div>
   <div id="thermal-marker"><span class="ic">🌀</span><span class="dist"></span></div>
   <div id="gate-flash"></div>
-  <div id="free-badge" style="display:none">🕊 Volný let — trénink, čas se nikam nepočítá</div>
+  <div id="free-badge" style="display:none"></div>
+  <div id="attrib"></div>
   <div id="stall-warn">⚠ MALÁ RYCHLOST — potlač!</div>
   <div id="terrain-warn"></div>
   <div id="tilt-hint">Dvojklepem kdykoli zkalibruješ neutrální držení telefonu</div>
@@ -451,6 +576,7 @@
     </div>
     <button id="pause-resume-btn" style="margin-top:16px;">▶&nbsp; Pokračovat</button>
     <button class="link-btn" id="pause-restart-btn">↻ Letět znovu od startu</button>
+    <button class="link-btn" id="pause-menu-btn">☰ Menu</button>
   </div>
   <div id="stick-base" style="display:none; position:fixed; z-index:12; width:110px; height:110px; margin:-55px 0 0 -55px; border-radius:50%; background:rgba(255,255,255,0.07); border:2px solid rgba(255,255,255,0.28); pointer-events:none;">
     <div id="stick-knob" style="position:absolute; left:50%; top:50%; width:48px; height:48px; border-radius:50%; background:rgba(255,255,255,0.35); transform:translate(-50%,-50%);"></div>

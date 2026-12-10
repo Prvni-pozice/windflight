@@ -1,0 +1,70 @@
+// geo.js — čistá geometrie mapových dlaždic (Web Mercator), bez DOM a bez
+// three.js: stejný kód běží v prohlížeči (online načítání Česka) i v Node
+// (scripts/bake_cz.mjs peče výšky předvoleb do public/terrain/).
+
+export const MAP_KM = { w: 35, h: 31 }      // herní mapa — stejná jako Chamonix
+export const GRID = { gw: 640, gh: 576 }    // mřížka výšek (≈ 55 m na buňku)
+
+/** Obdélník mapy kolem středu. Metry na stupeň stejně jako fetch_terrain.mjs. */
+export function bboxAround(lat, lon, wKm = MAP_KM.w, hKm = MAP_KM.h) {
+  const mPerLon = 111320 * Math.cos(lat * Math.PI / 180)
+  const dLon = wKm * 1000 / mPerLon / 2
+  const dLat = hKm * 1000 / 110574 / 2
+  return {
+    lon0: lon - dLon, lon1: lon + dLon, lat0: lat - dLat, lat1: lat + dLat,
+    widthM: Math.round(wKm * 1000), heightM: Math.round(hKm * 1000),
+  }
+}
+
+/** Zeměpisná poloha → globální pixel Web Mercatoru v daném zoomu (dlaždice 256 px). */
+export function lonToPx(lon, z) { return (lon + 180) / 360 * 256 * 2 ** z }
+export function latToPx(lat, z) {
+  const r = lat * Math.PI / 180
+  return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 256 * 2 ** z
+}
+
+/** Které dlaždice pokrývají obdélník (včetně okraje pro bilineární vzorkování). */
+export function tileRange(bbox, z) {
+  return {
+    x0: Math.floor(lonToPx(bbox.lon0, z) / 256), x1: Math.floor(lonToPx(bbox.lon1, z) / 256),
+    y0: Math.floor(latToPx(bbox.lat1, z) / 256), y1: Math.floor(latToPx(bbox.lat0, z) / 256),
+  }
+}
+
+/** Terrarium: výška v metrech z barvy pixelu. */
+export function terrariumHeight(r, g, b) { return r * 256 + g + b / 256 - 32768 }
+
+/**
+ * Převzorkuje mozaiku dlaždic na herní mřížku (řádek 0 = sever).
+ * @param mosaic { x0, y0, w, h, data: Float32Array výšek } — x0/y0 jsou
+ *   globální pixely levého horního rohu mozaiky
+ */
+export function resampleHeights(mosaic, bbox, z, gw = GRID.gw, gh = GRID.gh) {
+  const out = new Uint16Array(gw * gh)
+  let hmin = Infinity, hmax = -Infinity
+  const { w, h, data } = mosaic
+  for (let gy = 0; gy < gh; gy++) {
+    const lat = bbox.lat1 - gy / (gh - 1) * (bbox.lat1 - bbox.lat0)
+    const fy = Math.max(0, Math.min(h - 1.001, latToPx(lat, z) - mosaic.y0 - 0.5))
+    const y0 = Math.floor(fy), ty = fy - y0
+    for (let gx = 0; gx < gw; gx++) {
+      const lon = bbox.lon0 + gx / (gw - 1) * (bbox.lon1 - bbox.lon0)
+      const fx = Math.max(0, Math.min(w - 1.001, lonToPx(lon, z) - mosaic.x0 - 0.5))
+      const x0 = Math.floor(fx), tx = fx - x0
+      const i = y0 * w + x0
+      const v = data[i] * (1 - tx) * (1 - ty) + data[i + 1] * tx * (1 - ty) +
+        data[i + w] * (1 - tx) * ty + data[i + w + 1] * tx * ty
+      const m = Math.max(0, Math.round(v))
+      out[gy * gw + gx] = m
+      if (m < hmin) hmin = m
+      if (m > hmax) hmax = m
+    }
+  }
+  return { heights: out, hmin, hmax }
+}
+
+export const TERRARIUM_URL = (z, x, y) =>
+  `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`
+// Ortofoto ČR © ČÚZK — otevřená data (CC BY 4.0). Mimo území ČR vrací 404.
+export const ORTHO_URL = (z, x, y) =>
+  `https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO_WM/MapServer/tile/${z}/${y}/${x}`

@@ -1,10 +1,8 @@
-// weather.js — skutečné počasí pro Chamonix z Open-Meteo (zdarma, bez klíče).
+// weather.js — skutečné počasí pro střed oblasti z Open-Meteo (zdarma, bez klíče).
 // Když API nejde (offline, limit), letí se záložní pěkný den — hra funguje vždy.
 import * as THREE from 'three'
 
-const LAT = 45.9237, LON = 6.8694
-
-export async function loadWeather() {
+export async function loadWeather(LAT, LON) {
   const fallback = {
     live: false,
     windSpeed: 4.5,        // m/s v hladině hřebenů
@@ -55,21 +53,24 @@ function applyUrlOverrides(w) {
 }
 
 /** Odvozené letové parametry dne. Termika má vždy hratelné minimum. */
-export function deriveConditions(w, sunElevDeg) {
+export function deriveConditions(w, sunElevDeg, cloud = { base0: 2900, min: 2600, max: 4100 }, hmax = 0) {
   const sunFactor = Math.max(0, Math.min(1, sunElevDeg / 38)) // slunce nízko = slabá termika
   const cloudFactor = 1 - 0.55 * w.cloudCover
   const thermalStrength = Math.max(3.5, 6.5 * sunFactor * cloudFactor) // m/s v jádru (min. hratelné)
-  const cloudBase = Math.round(2900 + 900 * (1 - w.cloudCover) + (w.temp - 10) * 25)
+  const cloudBase = Math.round(cloud.base0 + 900 * (1 - w.cloudCover) + (w.temp - 10) * 25)
+  // základna vždy kus nad nejvyšším kopcem oblasti, jinak by brány nad
+  // hřebeny (Sněžka, Praděd) byly výš, než kam termika vynese
+  const baseMin = Math.max(cloud.min, hmax + 650)
   // vektor větru: meteorologický směr = ODKUD fouká; svět: x=východ, z=jih
   const rad = (w.windDirDeg + 180) * Math.PI / 180 // kam fouká
   // čepice 7 m/s: reálný orkán by hru zabil — směr zůstává reálný, síla hratelná
   const windVec = new THREE.Vector3(Math.sin(rad), 0, -Math.cos(rad)).multiplyScalar(Math.min(7, w.windSpeed))
-  return { thermalStrength, cloudBase: Math.min(4100, Math.max(2600, cloudBase)), windVec }
+  return { thermalStrength, cloudBase: Math.max(baseMin, Math.min(cloud.max, cloudBase)), windVec }
 }
 
-/** Poloha slunce pro daný čas v Chamonix (přibližný solární výpočet).
+/** Poloha slunce pro daný čas a místo (přibližný solární výpočet).
  *  Pro ladění grafiky lze čas přebít v URL: `?cas=8:00` (UTC). */
-export function sunPosition(date = new Date()) {
+export function sunPosition(LAT, LON, date = new Date()) {
   const rad = Math.PI / 180
   if (typeof location !== 'undefined') {
     const q = new URLSearchParams(location.search).get('cas')

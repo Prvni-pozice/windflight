@@ -1,10 +1,63 @@
-# Windflight 🪂 — větroněm nad Mont Blankem
+# Windflight 🪂 — větroněm nad Mont Blankem i nad Českem
 
 Browserová 3D hra: plachtění nad **reálným terénem Chamonix / Mont Blanc**
-(Copernicus GLO-30 DEM, 35×31 km, 507–4805 m) se **skutečným dnešním počasím**
-(Open-Meteo) a viditelným prouděním vzduchu. Úkol: proletět 5 bran nad
-skutečnými místy (Brévent → La Flégère → Argentière → Plan de l'Aiguille →
-Chamonix). Bez termiky a svahového proudění to nejde — měří se celkový čas.
+(Copernicus GLO-30 DEM, 35×31 km, 507–4805 m) nebo **nad Českem** (letecké
+snímky ČÚZK natažené na skutečné výšky) se **skutečným dnešním počasím**
+(Open-Meteo) a viditelným prouděním vzduchu. Úkol: proletět brány nad
+skutečnými místy. Bez termiky a svahového proudění to nejde — měří se čas.
+
+## Tratě a důvody se vracet (10. 12. 2026)
+- **⚡ Sprint** — 3 brány, 3–5 minut, startuje se vysoko a letí hlavně na
+  rychlost. **R = okamžitý restart**, i z výsledkovky a po nárazu.
+- **📅 Denní úkol** (jen Mont Blanc) — každý den jiná trať ze zásobníku 10
+  bodů, stejná pro všechny (semínko = datum v Praze). Vlastní denní žebříček
+  (dnes / včera) a **série dní** 🔥.
+- **🏔 Velký úkol** — původních 5 bran (Brévent → La Flégère → Argentière →
+  Plan de l'Aiguille → Chamonix), ~15–20 minut. Drží původní žebříček.
+- **👻 Duch a mezičasy** — nejlepší let na každé trati se nahrává (4 vzorky/s,
+  `src/ghost.js`) a příště letí vedle tebe jako průsvitný kluzák. U každé
+  brány se ukáže rozdíl (−1,4 s zeleně / +2,3 s červeně).
+- **⚔ Výzva kamarádovi** — po doletu jde ducha nahrát (`/api/ghost`) a poslat
+  odkaz `?vyzva=<id>` s výsledkovou kartou (`src/share.js`). Kamarádovi se
+  načte stejná oblast i trať a letí proti tvému duchovi.
+- **🎖 Pilotní průkaz** (`src/profile.js`, vše v localStorage) — 11 odznaků
+  podle skutečných plachtařských výkonů (stříbrné/zlaté C, diamantový cíl),
+  hodnost a **odemykání kluzáků**: L-13 Blaník (pomalý, král termiky) za první
+  dolet, závodní 18 m (rychlý, hůř krouží) za kompletní stříbrné C. Každý
+  kluzák má vlastní poláru (`GLIDERS` v `src/glider.js`).
+- **🦅 Body za odvahu** (volný let) — sbírají se pod 100 m nad terénem,
+  násobič roste, dokud se držíš dole; připíšou se až po vystoupání, náraz
+  rozehrané body smaže.
+- **První minuta** — 750 m před nosem po startu stojí vždy „uvítací“ stoupák
+  a první tři lety hra napovídá (stoupák → kroužit → doklouzat na bránu).
+
+Termika se cílovým branám vyhýbá (do cíle se klesá) a všechny tratě oblasti
+sdílejí jedno pole termik (`liftSetup` v `src/tasks.js`).
+
+## Česko (10. 12. 2026)
+Přepínač mapy v menu: šest předvoleb (Raná, Sněžka, Lysá hora, Praděd, Pálava,
+Křemešník) nebo **hledání obce/hory** či **📍 moje poloha** — mapa 35×31 km se
+postaví kolem zvoleného bodu. Změna mapy = uložit volbu a znovu načíst stránku
+(`switchRegion` v `src/regions.js`); odkazem jde i `?mapa=rana` nebo
+`?lat=49.21&lon=15.88&misto=Třebíč`.
+- **Výšky**: dlaždice Terrarium (Mapzen / AWS Open Data, zoom 11 ≈ 49 m/px,
+  bez klíče). Předvolby je mají pro jistotu zapečené v `public/terrain/cz-*.bin`
+  (`node scripts/bake_cz.mjs`), vlastní místa se stahují za běhu.
+- **Povrch**: Ortofoto ČR **© ČÚZK** (otevřená data CC BY 4.0, zoom 13, na
+  slabších zařízeních 12) jako textura terénu; z její barvy se odhaduje les
+  (kam sázet 3D stromy). Za hranicí snímek není — terén se tam barví podle
+  výšky. Uvedení zdroje je v menu i v rohu obrazovky za letu.
+- **Hledání míst**: Open-Meteo geocoding (GeoNames), jen ČR.
+- **Tratě**: předvolby mají pojmenované body (souřadnice ověřené v GeoNames),
+  generátor z nich a z okolních vrchů skládá sprint (~8 km) a velký úkol
+  (~20 km). Vlastní místa letí přes „Vrch 612 m“ — a nemají serverový
+  žebříček (rekord a duch se ukládají v prohlížeči).
+- Pásma termiky, lesa, základny mraků a hladina mlhy jsou data oblasti
+  (`ALPS` / `CZ` v `src/regions.js`); v Česku stoupá i z roviny.
+- Google Maps a Mapy.cz jsme zavrhli: Google 3D dlaždice jsou placené a
+  nedají výškovou mřížku pro fyziku, Mapy.cz chtějí klíč a logo. Stav
+  10. 12. 2026: licenci dlaždicové služby ČÚZK ještě ověřit u ČÚZK (data
+  jsou CC BY 4.0, u samotné služby to jedna diskuse na OSM zpochybňuje).
 
 ## Čtení vzduchu (jádro hry)
 - **Termika**: sloupce částic + kroužící ptáci + kumulus nad vrcholem stoupáku;
@@ -128,18 +181,26 @@ zatáčení náklonem (opadání roste), přetažení pod ~60 km/h, snos větrem
 - Počasí: Open-Meteo (vítr 850 hPa, oblačnost, teplota), fallback bez API.
 - Slunce dle reálného času (solární výpočet) → termika na osluněných svazích.
 - Žebříček: `api/scores.js` (Vercel KV/Upstash, klíč `windflight-store`),
-  anti-cheat HMAC token, jen jméno (bez e-mailu). Lokálně middleware ve
-  `vite.config.js` (store `data/scores.json`).
+  anti-cheat HMAC token, jen jméno (bez e-mailu), **zvlášť pro každou trať**
+  (`task` = `oblast:typ`, např. `chamonix:sprint`; výsledky bez `task` patří
+  původnímu velkému úkolu). Duchové výzev: `api/ghost.js`, klíče
+  `windflight-store-ghost:<id>` s expirací 60 dní, uložit jde jen s platným
+  tokenem kola. Logika obou je v `api/_lib.js` (`handleScores`,
+  `handleGhost`) a volá ji i lokální middleware ve `vite.config.js`
+  (store `data/scores.json`, `data/ghosts/`).
 
 ## Testy (bez prohlížeče)
-`npm test` — směr a režimy ovládání (`tests/controls.test.mjs`, i portrét)
-a soulad vstup ↔ fyzika ↔ kresba modelu (`tests/pitch-consistency.test.mjs`).
+`npm test` — směr a režimy ovládání (`tests/controls.test.mjs`, i portrét),
+soulad vstup ↔ fyzika ↔ kresba modelu (`tests/pitch-consistency.test.mjs`),
+generátor tratí nad skutečným terénem všech map (`tests/tasks.test.mjs`)
+a postup pilota, duch a API (`tests/progress.test.mjs`).
 Stub prohlížeče, žádné závislosti navíc.
 
-AI pilot letí trať nad reálným kódem hry (terén+proudění+fyzika): čte terén
-po trase, vybírá termiky s čistou cestou, konturuje svahy, klesá na brány.
-8 povětrnostních scénářů (slabý den, silný vítr, zataženo, ráno, jiné seedy)
-— vše dokončitelné za 20–30 min. Skript: scratchpad `test_windflight.mjs`.
+`npm run test:fly` — **doletitelnost**: jednoduchý AI pilot letí každou trať
+každé oblasti nad reálným kódem hry (terén + pole termik + fyzika + brány),
+ve dvou počasích a denní úkol týden dopředu — 42 letů za ~15 s. Když trať
+nedoletí on, je chyba v generátoru tratí nebo v termice. Sprinty mu vycházejí
+na 3–5 min, velké úkoly na 12–27 min. (`DBG=1` vypisuje průběh letu.)
 
 ## Deploy (Vercel)
 Živě na **https://windflight.vercel.app** — Vercel projekt (preset Vite) je

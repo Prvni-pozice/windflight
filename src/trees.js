@@ -12,11 +12,6 @@ function mulberry32(seed) {
   }
 }
 
-// místa, kde les nechceme (vesnice) — [lat je řešeno v terénních metrech přes fromLatLon v main? ne — tady natvrdo souřadnice měst ze scenery]
-const TOWN_CLEAR = [
-  [45.9237, 6.8694, 950], [45.9790, 6.9260, 550], [45.8905, 6.7990, 600], [45.9450, 6.8880, 350],
-]
-
 // počty stromů podle nastavené kvality (les je zdaleka nejdražší část scény)
 export const FOREST_LEVELS = {
   low: { near: 4500, r: 1000, far: 3500 },
@@ -25,7 +20,9 @@ export const FOREST_LEVELS = {
 }
 
 export class Forest {
-  constructor(scene, terrain, level = 'med') {
+  /** @param region výškové pásmo lesa a vesnice, kde les nechceme (regions.js) */
+  constructor(scene, terrain, level = 'med', region = {}) {
+    this.fp = region.forest || { hMin: 720, hMax: 2200, coverOnly: false }
     this.terrain = terrain
     this.scene = scene
     const L = FOREST_LEVELS[level] || FOREST_LEVELS.med
@@ -33,9 +30,9 @@ export class Forest {
     this.CELL = 400
     this.R = L.r
     this.perCell = Math.floor(this.NEAR / ((Math.ceil(this.R / this.CELL) * 2 + 1) ** 2) * 1.35)
-    this.towns = TOWN_CLEAR.map(([lat, lon, r]) => ({ ...terrain.fromLatLon(lat, lon), r }))
+    this.towns = (region.towns || []).map(([lat, lon, , r]) => ({ ...terrain.fromLatLon(lat, lon), r: r + 50 }))
 
-    const { geo, mat } = buildTreeAssets()
+    const { geo, mat } = buildTreeAssets(this.fp.tint)
     // blízká HUSTÁ vrstva: instance se přeskládají, když kamera opustí buňku
     this.near = new THREE.InstancedMesh(geo, mat, this.NEAR)
     this.near.frustumCulled = false
@@ -43,7 +40,7 @@ export class Forest {
     scene.add(this.near)
     this._lastCell = null
     // dálková řídká vrstva (větší siluety, statická) — les je vidět i z výšky
-    this.far = buildFarLayer(scene, terrain, this.towns, L.far)
+    this.far = buildFarLayer(scene, terrain, this.towns, L.far, this.fp)
   }
 
   /** Uvolnit les (přepnutí kvality za běhu). */
@@ -83,8 +80,9 @@ export class Forest {
           // Mýtiny, pastviny i horní hranice lesa jsou pak na svém místě.
           const klass = t.coverAt(x, z)
           if (klass && klass !== 10 && klass !== 20) continue
+          if (!klass && this.fp.coverOnly) continue // bez dat o lese radši nic
           const h = t.heightAt(x, z)
-          if (h < 720 || h > 2200) continue
+          if (h < this.fp.hMin || h > this.fp.hMax) continue
           const { slope } = t.slopeAspect(x, z)
           if (slope > 0.55) continue
           if (!klass) { // bez dat aspoň starý odhad, ať mapa nezůstane holá
@@ -118,7 +116,7 @@ function treeTint(out, rr, rs) {
   return out.setRGB(0.86 + rr * 0.3, 0.96 + rs * 0.14, 0.82 + (1 - rr) * 0.24)
 }
 
-function buildTreeAssets() {
+function buildTreeAssets(tint = 0xd6e0cd) {
   const rng = mulberry32(4242)
   // textura smrku: tmavý jehlan s roztřepenými patry
   const c = document.createElement('canvas')
@@ -155,15 +153,15 @@ function buildTreeAssets() {
   // Basic + jemné dobarvení podle výšky drží les čitelný i z letu.
   const mat = new THREE.MeshBasicMaterial({
     map: tex, alphaTest: 0.45, side: THREE.DoubleSide,
-    color: 0xd6e0cd, // jemné prosvětlení textury (násobí se do ní)
+    color: tint, // jemné prosvětlení textury (násobí se do ní)
   })
   return { geo, mat }
 }
 
 // dálková vrstva: řídší, větší siluety po celé mapě
-function buildFarLayer(scene, terrain, towns, COUNT) {
+function buildFarLayer(scene, terrain, towns, COUNT, fp) {
   const rng = mulberry32(989898)
-  const { geo, mat } = buildTreeAssets()
+  const { geo, mat } = buildTreeAssets(fp.tint)
   const mesh = new THREE.InstancedMesh(geo, mat, COUNT)
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
@@ -176,8 +174,9 @@ function buildFarLayer(scene, terrain, towns, COUNT) {
     const z = 400 + rng() * (terrain.sizeZ - 800)
     const klass = terrain.coverAt(x, z) // i dálková vrstva ctí skutečný les
     if (klass && klass !== 10 && klass !== 20) continue
+    if (!klass && fp.coverOnly) continue
     const h = terrain.heightAt(x, z)
-    if (h < 720 || h > 2200) continue
+    if (h < fp.hMin || h > fp.hMax) continue
     const { slope } = terrain.slopeAspect(x, z)
     if (slope > 0.55) continue
     if (!klass) {

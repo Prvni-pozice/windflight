@@ -1,0 +1,14 @@
+{
+  "name": "Raná · České středohoří",
+  "lon0": 13.633062650402406,
+  "lon1": 14.126937349597595,
+  "lat0": 50.319822381391646,
+  "lat1": 50.600177618608356,
+  "widthM": 35000,
+  "heightM": 31000,
+  "gw": 640,
+  "gh": 576,
+  "hmin": 52,
+  "hmax": 797,
+  "source": "Terrarium (Mapzen / AWS Open Data), zoom 11, řádky od severu"
+}

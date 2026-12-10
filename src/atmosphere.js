@@ -58,7 +58,9 @@ function fbmTexture(size = 256, seed = 7) {
 }
 
 export class Atmosphere {
-  constructor(scene, terrain, weather, cond, sun, sunDir) {
+  /** @param fogTop hladina ranní mlhy v m n. m. (null = dopočítat z dna mapy) */
+  constructor(scene, terrain, weather, cond, sun, sunDir, fogTop = 1400) {
+    this.fogTop = fogTop ?? terrain.meta.hmin + 260
     this.scene = scene
     this.terrain = terrain
     this.weather = weather
@@ -98,7 +100,7 @@ export class Atmosphere {
     this.inversion = null
     if (strength < 0.05) return
     const t = this.terrain
-    const topAlt = 1400 + 90 * strength // hladina moře mlhy (Chamonix ~1030 m)
+    const topAlt = this.fogTop + 90 * strength // hladina moře mlhy (Chamonix ~1030 m → 1400)
 
     const geo = new THREE.PlaneGeometry(t.sizeX * 2, t.sizeZ * 2, 110, 110)
     geo.rotateX(-Math.PI / 2)

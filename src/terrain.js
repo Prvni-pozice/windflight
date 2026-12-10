@@ -1,4 +1,5 @@
-// terrain.js — reálný terén Chamonix / Mont Blanc z Copernicus GLO-30 DEM.
+// terrain.js — reálný terén: zapečený Chamonix / Mont Blanc (Copernicus
+// GLO-30 DEM) nebo česká oblast složená z online dlaždic (online-terrain.js).
 // Souřadnice světa v METRECH: x na východ (0..sizeX), z na jih (0..sizeZ),
 // y = nadmořská výška. Řádek 0 dat = severní okraj (z=0).
 import * as THREE from 'three'
@@ -16,8 +17,12 @@ export class Terrain {
     return new Terrain(meta, new Uint16Array(buf), cover && new Uint8Array(cover))
   }
 
-  constructor(meta, heights, cover = null) {
+  /** @param ortho plátno s leteckým snímkem oblasti (sever nahoře) — natáhne
+   *  se na terén jako textura; kde `cover` hlásí 0, snímek chybí a barví se
+   *  podle výšky. */
+  constructor(meta, heights, cover = null, ortho = null) {
     this.cover = cover
+    this.ortho = ortho
     this.meta = meta
     this.gw = meta.gw
     this.gh = meta.gh
@@ -208,6 +213,13 @@ export class Terrain {
           vShadow = aShadow;
           vWater = aWater;
           vWXZ = position.xz;`) // terén je přímo ve světových metrech
+      // Letecký snímek je vybledlý (opar, podzimní nálet) — vedle malovaných
+      // Alp vypadal jako zašlá fotka. Sytost se přidává jen textuře (bílá
+      // místa bez snímku se tím nezmění), jas řeší ORTHO_GAIN ve vrcholech.
+      if (this.ortho) {
+        shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+          diffuseColor.rgb = max(vec3(0.0), mix(vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))), diffuseColor.rgb, 1.45));`)
+      }
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           varying float vShadow;
@@ -303,6 +315,12 @@ export class Terrain {
         let snowy = 0
         // ── skutečné pokrytí (ESA WorldCover) má přednost před odhadem ──
         const klass = this.cover ? this.cover[i] : 0
+        if (klass && this.ortho) {
+          // barvu dodá letecký snímek; ve vrcholu zůstává jen okluze oblohy
+          const fO = ORTHO_GAIN * (0.76 + 0.24 * this._aoAt(ao, gx, gz))
+          colors[i * 3] = fO; colors[i * 3 + 1] = fO; colors[i * 3 + 2] = fO
+          continue
+        }
         if (klass) {
           if (klass === 70) {          // trvalý sníh a led = ledovce
             c.copy(slope < 0.3 ? glacier : snow)
@@ -394,7 +412,9 @@ export class Terrain {
         const aoV = this._aoAt(ao, gx, gz)
         // okluze smí tmavit mírněji, než když byla jediným zdrojem hloubky —
         // reliéf teď kreslí hlavně vržené stíny slunce (viz applyShadows)
-        const f = (0.73 + 0.27 * aoV) * (1 - snowy) + (0.93 + 0.07 * aoV) * snowy
+        // vedle leteckého snímku (území za hranicí) malovaný terén ztlumit,
+        // ať za čarou nezačíná jiný, zářivě zelený svět
+        const f = ((0.73 + 0.27 * aoV) * (1 - snowy) + (0.93 + 0.07 * aoV) * snowy) * (this.ortho ? 0.62 : 1)
         const blue = (1 - aoV) * snowy * 0.35 // modrý nádech sněhových stínů
         colors[i * 3] = c.r * f * (1 - blue * 0.09)
         colors[i * 3 + 1] = c.g * f * (1 - blue * 0.04)
@@ -433,7 +453,13 @@ export class Terrain {
     detail.wrapS = detail.wrapT = THREE.RepeatWrapping
     detail.repeat.set(this.sizeX / 190, this.sizeZ / 190)
     detail.anisotropy = 4
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: detail })
+    let map = detail
+    if (this.ortho) {
+      map = new THREE.CanvasTexture(this.ortho)
+      map.colorSpace = THREE.SRGBColorSpace
+      map.anisotropy = 8
+    }
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map })
     this._mat = mat // applyShadows() do něj později vpíchne stínový kód
 
     // 3) mřížka rozřezaná na 4×4 dlaždice → frustum culling (kreslí se jen
@@ -513,6 +539,9 @@ export class Terrain {
 }
 
 const _n = new THREE.Vector3()
+// Letecký snímek je focený za plného slunce a má stíny i světlo už v sobě —
+// bez přisvětlení by pod herním světlem vyšel tmavší než malovaný terén.
+const ORTHO_GAIN = 1.75
 
 // hodnotový šum s hladkou interpolací (pro hranice sněhu, lesa a odstíny)
 function hash2(x, z, s) {

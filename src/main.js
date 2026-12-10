@@ -1,13 +1,15 @@
-// main.js — WINDFLIGHT: větroněm nad Mont Blankem. Reálný terén (Copernicus
-// DEM), skutečné dnešní počasí (Open-Meteo), viditelné proudění vzduchu.
+// main.js — WINDFLIGHT: větroněm nad Mont Blankem i nad Českem. Reálný terén,
+// skutečné dnešní počasí (Open-Meteo), viditelné proudění vzduchu.
 // Úkol: prolétnout všemi branami — bez využití termiky a svahů to nejde.
+// Tratě: sprint (pár minut), denní úkol, velký úkol; proti duchovi vlastního
+// rekordu nebo kamaráda, který poslal výzvu.
 import * as THREE from 'three'
 import { Terrain } from './terrain.js'
 import { FarTerrain } from './far-terrain.js'
 import { loadWeather, deriveConditions, sunPosition, sunDirVector } from './weather.js'
 import { LiftField } from './lift.js'
-import { Glider, V_STALL, V_MIN_SINK, polarSink } from './glider.js'
-import { Gates, GATE_R } from './gates.js'
+import { Glider, GLIDERS, polarSink } from './glider.js'
+import { Gates } from './gates.js'
 import { Vario } from './vario.js'
 import { FlightControls } from './controls.js'
 import { UI } from './ui.js'
@@ -17,14 +19,28 @@ import { Forest } from './trees.js'
 import * as settings from './settings.js'
 import { PostFX } from './postfx.js'
 import { Atmosphere } from './atmosphere.js'
+import { currentRegion, regionFromRef, regionRef, switchRegion, CHAMONIX } from './regions.js'
+import { buildTasks, liftSetup, todayPrague, TASK_LABEL } from './tasks.js'
+import { loadOnlineTerrain, loadOnlineFar } from './online-terrain.js'
+import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
+import {
+  profile, recordFlight, getBest, setBest, pruneDaily, selectedGlider, selectGlider,
+} from './profile.js'
+import { uploadGhost, fetchGhost, getSavedName } from './leaderboard.js'
+import { buildCard, shareChallenge } from './share.js'
+import { formatTime, formatDelta } from './ui.js'
 
-const START = { lat: 45.9290, lon: 6.8560, alt: 2600, headingDeg: 20 } // nad Chamonix, čelem k Bréventu
+const TASK_TYPES = ['sprint', 'daily', 'race']
 
 class Game {
-  constructor(terrain, weather, far) {
+  /** @param challenge výzva od kamaráda (z /api/ghost) nebo null */
+  constructor(region, terrain, weather, far, challenge = null) {
+    this.region = region
     this.terrain = terrain
     this.weather = weather
     this.far = far
+    this.today = todayPrague()
+    pruneDaily(this.today)
     this.state = 'menu' // menu | flying | done | crashed
     this.runMs = 0      // čas letu (jen běžící simulace, bez pauz)
     this.paused = false
@@ -36,36 +52,66 @@ class Game {
 
     this.controls = new FlightControls()
     this.vario = new Vario()
-    this.glider = new Glider(this.scene)
+    this.glider = new Glider(this.scene, GLIDERS[selectedGlider()])
     this.glider.initTrails(this.scene)
+    this.recorder = new GhostRecorder()
+    this.ghost = new GhostPlayer(this.scene)
+    this.rival = null // { data, splits, ms, label, isChallenge } — s kým se v tomhle letu měřím
     this._camZoom = 1
     addEventListener('wheel', e => {
       this._camZoom = Math.max(0.6, Math.min(2.1, this._camZoom + e.deltaY * 0.0011))
     }, { passive: true })
 
+    // výzva: přijde s vlastní tratí (denní úkol toho dne, kdy ji kamarád letěl)
+    this.challenge = null
+    if (challenge && this.tasks[challenge.type]) {
+      const data = decodeGhost(challenge.data)
+      if (data) {
+        if (challenge.type === 'daily' && challenge.date !== this.today) {
+          this.tasks.daily = buildTasks(region, terrain, challenge.date).daily
+          this.tasks.daily.boardKey = null // jiný den = mimo dnešní žebříček
+        }
+        this.challenge = { ...challenge, data, taskKey: this.tasks[challenge.type].key }
+      }
+    }
+    const saved = settings.get('task')
+    this.taskType = this.challenge ? this.challenge.type
+      : (TASK_TYPES.includes(saved) && this.tasks[saved] ? saved : 'sprint')
+    this._setTask(this.taskType)
+
+    const start = async (mode) => {
+      this.vario.init()
+      if (this.isTouch) {
+        await this.controls.enableTilt() // sám nastaví režim (náklon / dotyk)
+        this._syncSettings()
+      }
+      this._startRun(mode)
+    }
     this.ui = new UI({
+      region, tasks: this.tasks, taskType: this.taskType, today: this.today,
       weatherLabel: `${weather.label} · vítr ${Math.round(weather.windSpeed)} m/s ` +
         `${dirName(weather.windDirDeg)} · oblačnost ${Math.round(weather.cloudCover * 100)} %` +
         (weather.precip > 0.05 ? ` · déšť ${weather.precip.toFixed(1)} mm/h` : ''),
-      gateTotal: this.gates.total,
-      onStart: async () => {
-        this.vario.init()
-        if (this.isTouch) {
-          await this.controls.enableTilt() // sám nastaví režim (náklon / dotyk)
-          this._syncSettings()
-        }
-        this._startRun()
-      },
+      onStart: () => start('race'),
+      onFree: () => start('free'),
       onRetry: () => this._startRun(this.runMode),
       onPause: () => this._pause(),
       onResume: () => this._resume(),
-      onFree: async () => {
-        this.vario.init()
-        if (this.isTouch) { await this.controls.enableTilt(); this._syncSettings() }
-        this._startRun('free')
-      },
       onContinue: () => this._continueFromGate(),
+      onTask: type => { this._setTask(type); settings.set('task', type) },
+      onRegion: r => switchRegion(r),
+      onGlider: id => {
+        if (selectGlider(id)) this.glider.setSpec(GLIDERS[id])
+        this._spawn()
+      },
+      onShare: () => this._share(),
+      onMenu: () => this._toMenu(),
     })
+    if (this.challenge) {
+      const c = this.challenge
+      this.ui.setChallenge(`⚔ Výzva: ${c.name} zaletěl ${TASK_LABEL[c.type]} za ${formatTime(c.ms)}. ` +
+        'Vzlétni a poraz jeho ducha!')
+    }
 
     // pauza: ESC/P, tlačítko ⏸, a hlavně AUTOMATICKY při odchodu z okna
     // (příchozí hovor / notifikace / přepnutí panelu) — let se jinak
@@ -74,6 +120,10 @@ class Game {
       if (e.code === 'Escape' || e.code === 'KeyP') {
         e.preventDefault()
         this.paused ? this._resume() : this._pause()
+      }
+      // okamžitý restart i z výsledkovky a po nárazu — „ještě jednou“ na jednu klávesu
+      if (e.code === 'KeyR' && (this.state === 'done' || this.state === 'crashed')) {
+        this._startRun(this.runMode)
       }
     })
     document.addEventListener('visibilitychange', () => {
@@ -137,10 +187,12 @@ class Game {
   _setupScene() {
     this.scene = new THREE.Scene()
 
-    // slunce podle skutečného času v Chamonix
-    this.sun = sunPosition()
+    // slunce podle skutečného času v místě oblasti
+    const region = this.region
+    this.sun = sunPosition(region.center.lat, region.center.lon)
     this.sunDir = sunDirVector(this.sun)
-    this.cond = deriveConditions(this.weather, this.sun.elevDeg)
+    this.cond = deriveConditions(this.weather, this.sun.elevDeg, region.cloud,
+      region.source === 'online' ? this.terrain.meta.hmax : 0)
 
     // nálada dne: zataženo = měkčí slunce, víc rozptylu, šedavější opar
     const cc = this.weather.cloudCover
@@ -225,33 +277,56 @@ class Game {
     // do prázdna.
     this.terrain.addTo(this.scene, { withSkirt: !this.far })
     if (this.far) this.far.addTo(this.scene)
-    buildScenery(this.scene, this.terrain, this.sun)
+    buildScenery(this.scene, this.terrain, this.sun, region)
     // les staví až _applyQuality() — jeho hustota závisí na nastavení
-    this.gates = new Gates(this.scene, this.terrain)
-    const route = [this.startPoint()].concat(this.gates.list.map(g => ({ x: g.x, z: g.z })))
-    this.lift = new LiftField(this.scene, this.terrain, this.cond, this.sunDir, route)
+    this.tasks = buildTasks(region, this.terrain, this.today)
+    this.gates = new Gates(this.scene, this.terrain, this.cond.cloudBase - 250)
+    // jedno pole termik pro všechny tratě: domovské stoupáky podél každé
+    // z nich + uvítací stoupák 750 m před nosem po startu
+    const { routes, forced, avoid } = liftSetup(this.tasks)
+    this.lift = new LiftField(this.scene, this.terrain, this.cond, this.sunDir, routes,
+      { thermal: region.thermal, ridge: region.ridge, forced, avoid })
 
     // stíny až tady: potřebují znát slunce (terén se staví dřív) i mraky
     this.terrain.applyShadows(this.sunDir, this.lift.cloudShadowTexture(this.sunDir, this.terrain))
 
     // nálada dne: ranní inverze, cirry, dešťové clony, sněžné vlajky, glare
-    this.atmo = new Atmosphere(this.scene, this.terrain, this.weather, this.cond, this.sun, this.sunDir)
+    this.atmo = new Atmosphere(this.scene, this.terrain, this.weather, this.cond, this.sun, this.sunDir,
+      region.fogTop)
     this.spray = new SnowSpray(this.scene)
+
+    // kolem čeho krouží kamera v menu: masiv Mont Blancu / domovský bod oblasti
+    if (region.menuLook) {
+      const mb = this.terrain.fromLatLon(region.menuLook.lat, region.menuLook.lon)
+      this._menuCam = {
+        cx: this.terrain.sizeX * 0.52, cz: this.terrain.sizeZ * 0.30, r: 6500, alt: 3300,
+        look: new THREE.Vector3(mb.x, region.menuLook.alt, mb.z),
+      }
+    } else {
+      const g = this.tasks.sprint.gates
+      const home = g[g.length - 1] // cíl = domovský bod
+      const gh = this.terrain.heightAt(home.x, home.z)
+      this._menuCam = { cx: home.x, cz: home.z, r: 5200, alt: gh + 1500, look: new THREE.Vector3(home.x, gh + 100, home.z) }
+    }
   }
 
-  startPoint() {
-    return this.terrain.fromLatLon(START.lat, START.lon)
+  /** Vybrat trať: postaví její brány a přesune start. */
+  _setTask(type) {
+    this.taskType = type
+    this.task = this.tasks[type]
+    this.gates.setRoute(this.task.gates, this.task.start)
+    if (this.glider) this._spawn()
   }
 
   _spawn() {
-    const { x, z } = this.startPoint()
-    this.glider.reset(new THREE.Vector3(x, START.alt, z), START.headingDeg * Math.PI / 180)
+    const s = this.task.start
+    this.glider.reset(new THREE.Vector3(s.x, s.alt, s.z), s.heading)
     this.gates.reset()
     // kamera hned za kluzák (ať se menu nedívá do země)
     this._updateCamera(1)
   }
 
-  /** @param runMode 'race' = trať na čas, 'free' = trénink bez bran a bez času */
+  /** @param runMode 'race' = vybraná trať na čas, 'free' = volný let bez bran */
   _startRun(runMode = 'race') {
     if (this._inSm) { this._inSm.pitch = 0; this._inSm.roll = 0 }
     this.runMode = runMode === 'free' ? 'free' : 'race'
@@ -262,11 +337,96 @@ class Game {
     this.paused = false
     this._resumeT = 0
     this.runMs = 0 // čas letu se sčítá z kroků simulace → pauza se nepočítá
-    this.stats = { maxAlt: 0, maxClimb: 0, maxSpeed: 0, distM: 0, thermals: 0 }
+    this.stats = { maxAlt: 0, maxClimb: 0, maxSpeed: 0, distM: 0, thermals: 0, gain: 0 }
+    this._minAlt = this.glider.pos.y
     this._climbRun = 0
     this._climbCounted = false
+    this.splits = []
+    this.recorder.reset()
+    this.prox = { score: 0, pot: 0, lowT: 0, highT: 0 }
+    // nováčkovi první tři lety napovídáme, co má dělat
+    this.coach = (this.runMode === 'race' && profile().flights < 3) ? { step: 0, t: 0 } : null
+    this._pickRival()
     this.ui.beginRun()
     this.ui.showFlying(this.isTouch, this.runMode)
+    if (this.runMode === 'free') this._updateProx(0)
+    else if (this.rival) this.ui.toast(`👻 Letíš proti: ${this.rival.label} (${formatTime(this.rival.ms)})`, 2600)
+  }
+
+  /** Soupeř pro tenhle let: duch z výzvy, jinak vlastní rekord na téhle trati. */
+  _pickRival() {
+    this.rival = null
+    if (this.runMode === 'race') {
+      const c = this.challenge
+      if (c && c.taskKey === this.task.key) {
+        this.rival = { data: c.data, splits: c.splits || [], ms: c.ms, label: c.name, isChallenge: true }
+      } else {
+        const best = getBest(this.task.key)
+        const data = best && best.ghost && decodeGhost(best.ghost)
+        if (best) this.rival = { data, splits: best.splits || [], ms: best.ms, label: 'tvůj rekord' }
+      }
+    }
+    this.ghost.set(this.rival && this.rival.data, this.rival ? this.rival.label : '')
+  }
+
+  _toMenu() {
+    this.state = 'menu'
+    this.paused = false
+    this._resumeT = 0
+    this.vario.silence()
+    this.ghost.hide()
+    this.gates.group.visible = true
+    this._spawn()
+    this.ui.showMenu()
+  }
+
+  /**
+   * Body za odvahu (volný let): sbírají se pod 100 m nad terénem, čím níž
+   * a rychleji, tím víc, a násobič roste, dokud se držíš dole. Jsou ale
+   * jen „v banku“ — připíšou se, až vystoupáš do bezpečí. Náraz je smaže.
+   */
+  _updateProx(dt) {
+    const p = this.prox, g = this.glider
+    const agl = g.pos.y - this.terrain.heightAt(g.pos.x, g.pos.z)
+    if (agl < 100) {
+      p.lowT += dt
+      p.highT = 0
+      p.pot += 40 * (1 - agl / 100) * (g.v / 30) * this._proxMult() * dt
+    } else {
+      p.highT += dt
+      if (p.highT > 2 && p.pot > 0) {
+        p.score += p.pot
+        if (p.pot >= 50) {
+          this.ui.toast(`🦅 +${Math.round(p.pot)} bodů za odvahu`, 1600)
+          this.vario.blip({ freq: 880, dur: 0.15, vol: 0.1, to: 1320 })
+        }
+        p.pot = 0
+        p.lowT = 0
+      }
+    }
+    const pot = p.pot >= 1 ? ` · v banku +${Math.round(p.pot)} ×${this._proxMult()}` : ''
+    this.ui.setFree(`🦅 ${Math.round(p.score)} bodů${pot}${p.score || p.pot ? '' : ' — leť těsně nad terénem, body připíše vystoupání'}`)
+  }
+
+  _proxMult() { return Math.min(5, 1 + Math.floor(this.prox.lowT / 5)) }
+
+  /** Nápověda prvních letů: stoupák → kroužit → doklouzat na bránu. */
+  _updateCoach(dt) {
+    const c = this.coach
+    c.t += dt
+    if (c.step === 0 && c.t > 1.5) {
+      this.ui.toast('🌀 Před tebou stoupá teplý vzduch — vleť do víru částic pod kroužícími ptáky', 5200)
+      c.step = 1
+    } else if (c.step === 1 && this.glider.vario > 1) {
+      this.ui.toast('⬆ Stoupáš! Kruž na místě, dokud variometr pípá', 4200)
+      c.step = 2; c.t = 0
+    } else if (c.step === 2 && c.t > 6) {
+      const fg = this._finalGlide()
+      if (fg && fg.margin > 60) {
+        this.ui.toast('▲ Doklouzání dole svítí zeleně — výška stačí, leť na bránu', 4200)
+        this.coach = null
+      }
+    }
   }
 
   /**
@@ -277,17 +437,19 @@ class Game {
   _continueFromGate() {
     const done = this.gates.current
     const from = done > 0 ? this.gates.list[done - 1] : null
-    const start = this.startPoint()
+    const start = this.task.start
     const p = from
       ? new THREE.Vector3(from.x, from.y + 120, from.z)
-      : new THREE.Vector3(start.x, START.alt, start.z)
+      : new THREE.Vector3(start.x, start.alt, start.z)
     const nxt = this.gates.next
     const heading = nxt
       ? Math.atan2(nxt.x - p.x, -(nxt.z - p.z))
-      : START.headingDeg * Math.PI / 180
+      : start.heading
     if (this._inSm) { this._inSm.pitch = 0; this._inSm.roll = 0 }
     this.glider.reset(p, heading)
     this.scoring = false
+    this.rival = null // čas už nesedí — duch by jen mátl
+    this.ghost.set(null)
     this.state = 'flying'
     this.paused = false
     this._resumeT = 0
@@ -300,6 +462,9 @@ class Game {
     const g = this.glider, s = this.stats
     if (!s) return
     s.maxAlt = Math.max(s.maxAlt, g.pos.y)
+    // převýšení = nejvíc metrů nabraných od dosud nejnižšího bodu letu
+    this._minAlt = Math.min(this._minAlt, g.pos.y)
+    s.gain = Math.max(s.gain, g.pos.y - this._minAlt)
     s.maxSpeed = Math.max(s.maxSpeed, g.v * 3.6)
     s.maxClimb = Math.max(s.maxClimb, this._varioAvg ?? 0)
     // dráha nad zemí (i s driftem po větru) — to hráč reálně uletěl
@@ -331,7 +496,7 @@ class Game {
     // nižší kvalita = hustší opar, tím se schová kratší dohlednost
     this.scene.fog.density = this._fogDensity0 * { low: 1.8, med: 1.25, high: 1 }[q]
     if (this.forest) this.forest.dispose()
-    this.forest = new Forest(this.scene, this.terrain, q)
+    this.forest = new Forest(this.scene, this.terrain, q, this.region)
     this.forest.update(this.camera.position.x, this.camera.position.z)
 
     // obrazové efekty stojí několik celoobrazovkových průchodů — jen "vysoká"
@@ -382,23 +547,113 @@ class Game {
     this.ui.hidePause()
   }
 
+  /** Zápis letu do profilu pilota (odznaky, série) — vrací nové odznaky. */
+  _record(finished) {
+    return recordFlight({
+      type: this.runMode === 'free' ? 'free' : this.task.type,
+      online: this.region.source === 'online',
+      finished, scoring: this.scoring, ms: this.runMs, stats: this.stats,
+      prox: this.prox.score, today: this.today,
+    })
+  }
+
   _finish() {
     this.state = 'done'
     this.vario.silence() // fanfáru brány to neutne, jede po vlastních uzlech
-    this.ui.showWin(this.runMs, this.scoring, this.stats)
+    // čas v okamžiku průletu cílem — runMs tenhle krok ještě o snímek poskočí
+    const task = this.task, ms = this.finalMs = this.runMs
+    const best = getBest(task.key)
+    const isRecord = this.scoring && (!best || ms < best.ms)
+    this._lastGhost = this.scoring ? this.recorder.encode() : null
+    if (isRecord) {
+      setBest(task.key, { ms: Math.round(ms), splits: this.splits.map(Math.round), ghost: this._lastGhost, date: this.today })
+    }
+    let rivalText = ''
+    const r = this.rival
+    if (r && this.scoring) {
+      const d = ms - r.ms
+      rivalText = r.isChallenge
+        ? (d < 0 ? `⚔ Porazil jsi pilota ${r.label} o ${(-d / 1000).toFixed(1)} s!`
+          : `⚔ ${r.label} byl o ${(d / 1000).toFixed(1)} s rychlejší — zkus to znovu`)
+        : `👻 Proti svému rekordu ${formatDelta(d)}`
+    }
+    const boardNote = !this.scoring ? 'Let pokračoval od brány — mimo žebříček.'
+      : (!task.boardKey ? (this.region.custom
+        ? 'Vlastní místo nemá žebříček — rekord a duch se ukládají u tebe.'
+        : 'Výzva z jiného dne — mimo dnešní žebříček.') : null)
+    this.ui.showWin({
+      ms, task, stats: this.stats, isRecord, rivalText, boardNote,
+      newBadges: this._record(true), canShare: this.scoring,
+    })
+    this._shotPending = true // snímek pro výsledkovou kartu se vezme po vykreslení
   }
 
   _crash() {
     this.state = 'crashed'
     this.vario.crashSound()
     this.vario.silence()
+    this.ghost.hide()
     const wasStall = this.glider.stalled > 0
     const free = this.runMode === 'free'
-    this.ui.showCrash(this.gates.current, free ? 0 : this.gates.total,
-      wasStall ? 'Přetažení u země — hlídej rychlost nad 60 km/h.'
+    let proxText = ''
+    if (free) {
+      const lost = Math.round(this.prox.pot)
+      const sc = Math.round(this.prox.score)
+      const prev = profile().freeBest
+      proxText = `🦅 Body za odvahu: ${sc}` + (lost >= 1 ? ` (o ${lost} v banku jsi nárazem přišel)` : '') +
+        (sc > prev && sc > 0 ? ' — nový rekord!' : (prev ? ` · rekord ${prev}` : ''))
+    }
+    this.ui.showCrash({
+      gatesDone: this.gates.current, gateTotal: free ? 0 : this.gates.total,
+      tip: wasStall ? 'Přetažení u země — hlídej rychlost, ať nesvítí varování.'
         : 'Náraz do terénu — přes hřebeny si vytoč výšku v termice.',
-      !free && this.gates.current > 0)
+      canContinue: !free && this.gates.current > 0,
+      proxText, newBadges: this._record(false),
+    })
     if (navigator.vibrate) navigator.vibrate(180)
+  }
+
+  /** Vyzvat kamaráda: nahrát ducha tohohle letu a poslat odkaz s kartou. */
+  async _share() {
+    const btn = document.getElementById('share-btn')
+    if (!this._lastGhost) return
+    btn.disabled = true
+    try {
+      if (!this._shareId) {
+        this._shareId = await uploadGhost({
+          type: this.task.type, region: regionRef(this.region), date: this.task.date || null,
+          name: getSavedName() || 'Pilot', ms: Math.round(this.finalMs), token: this.ui.runToken,
+          splits: this.splits.map(Math.round), data: this._lastGhost,
+        })
+      }
+      const url = `${location.origin}/?vyzva=${this._shareId}`
+      const text = `Zaletěl jsem ${this.task.label} ${this.region.title} za ${formatTime(this.finalMs)}. ` +
+        'Dáš to rychleji? 🪂'
+      const how = await shareChallenge({ url, text, card: this._card })
+      if (how === 'copied') this.ui.toast('🔗 Odkaz na výzvu je ve schránce — pošli ho kamarádovi', 3200)
+      if (how !== 'shared') this.ui.showShareUrl(url)
+    } catch (e) {
+      this.ui.toast(`Výzvu se nepodařilo vytvořit: ${e.message}`, 3200)
+    } finally {
+      btn.disabled = false
+    }
+  }
+
+  /** Snímek právě vykreslené scény → výsledková karta (musí běžet hned po renderu). */
+  _takeShot() {
+    try {
+      const src = this.renderer.domElement
+      const shot = document.createElement('canvas')
+      const k = Math.min(1, 1200 / src.width)
+      shot.width = Math.round(src.width * k); shot.height = Math.round(src.height * k)
+      shot.getContext('2d').drawImage(src, 0, 0, shot.width, shot.height)
+      this._card = buildCard(shot, {
+        title: `${this.task.label} · ${this.region.name}`,
+        time: formatTime(this.finalMs),
+        sub: `${this.today.split('-').reverse().map(Number).join('. ')} · vítr ${Math.round(this.weather.windSpeed)} m/s`,
+      })
+      this.ui.setCard(this._card)
+    } catch (e) { console.warn('karta nevznikla:', e) }
   }
 
   _tick() {
@@ -431,7 +686,7 @@ class Game {
 
     if (this.state === 'flying' && !this.paused) {
       const raw = this.controls.getInput()
-      if (raw.reset && !this._resetHeld) { this._resetHeld = true; this._startRun(); return }
+      if (raw.reset && !this._resetHeld) { this._resetHeld = true; this._startRun(this.runMode); return }
       if (!raw.reset) this._resetHeld = false
       // plynulá rampa vstupu — klávesy dávají skoky, kniple ne
       if (!this._inSm) this._inSm = { pitch: 0, roll: 0 }
@@ -447,7 +702,10 @@ class Game {
       if (this.glider.crashed) this._crash()
 
       if (this.runMode !== 'free' && this.gates.check(this.glider.pos)) {
-        this.ui.gatePassed(this.gates.current, this.gates.total)
+        // mezičas proti duchovi (rekordu / vyzyvateli) na téhle bráně
+        this.splits.push(this.runMs)
+        const ref = this.rival && this.rival.splits[this.splits.length - 1]
+        this.ui.gatePassed(this.gates.current, this.gates.total, ref ? this.runMs - ref : null)
         this.vario.gateChime(!this.gates.next)
         if (navigator.vibrate) navigator.vibrate(60)
         if (!this.gates.next) { this._finish() }
@@ -472,6 +730,13 @@ class Game {
 
       this.runMs += dt * 1000
       this._collectStats(dt)
+      if (this.runMode === 'free') this._updateProx(dt)
+      else {
+        if (this.scoring) this.recorder.sample(this.runMs, this.glider)
+        this.ghost.update(this.runMs)
+        if (this.coach) this._updateCoach(dt)
+      }
+      const sp = this.glider.spec
       this.ui.updateHud({
         ms: this.runMs,
         speedKmh: this.glider.v * 3.6,
@@ -479,16 +744,19 @@ class Game {
         aglM: this.glider.pos.y - this.terrain.heightAt(this.glider.pos.x, this.glider.pos.z),
         vario: this.glider.vario + 0, // m/s
         stalled: this.glider.stalled > 0,
-        slow: this.glider.v < V_STALL + 2.5,
+        slow: this.glider.v < sp.vStall + 2.5,
         headingDeg: this.glider.heading * 180 / Math.PI,
         windDirDeg: this.weather.windDirDeg,
-        stfKmh: (27 + Math.max(0, -(this.glider.vario + 0.6)) * 3.6) * 3.6,
+        stfKmh: (sp.vTrim + Math.max(0, -(this.glider.vario + 0.6)) * 3.6) * 3.6,
+        climbKmh: sp.vMinSink * 3.6, vMaxKmh: sp.vMax * 3.6,
       })
       this.vario.update(this.glider.vario, dt)
       this.vario.updateWind(this.glider.v, this.glider.stalled > 0)
       this._updateGateMarker()
       this._updateThermalMarker()
-      this.ui.updateMinimap(this.glider.pos, this.glider.heading, this.gates.current)
+      this.ui.updateMinimap(this.glider.pos, this.glider.heading, this.gates.current,
+        this.runMode !== 'free',
+        this.rival && this.rival.data ? ghostStateAt(this.rival.data, this.runMs, _gs) : null)
 
       // 20s průměrovač varia (co mi ta termika reálně dává?)
       this._avgAcc = (this._avgAcc ?? 0) + this.glider.vario * dt
@@ -534,21 +802,21 @@ class Game {
     if (this.postfx) this.postfx.setThermals(this._shimmerCols(), this._worldT ?? t)
     if (this.postfx) this.postfx.render()
     else this.renderer.render(this.scene, this.camera)
+    if (this._shotPending) { this._shotPending = false; this._shareId = null; this._takeShot() }
   }
 
   _updateCamera(dt) {
-    // v menu: pomalý orbit nad údolím, pohled na masiv Mont Blancu
+    // v menu: pomalý orbit nad krajinou (Mont Blanc / domovský bod oblasti)
     if (this.state === 'menu') {
       const t = this.clock ? this.clock.elapsedTime : 0
-      const cx = this.terrain.sizeX * 0.52, cz = this.terrain.sizeZ * 0.30
+      const m = this._menuCam
       const ang = t * 0.045
       this.camera.position.set(
-        cx + Math.cos(ang) * 6500,
-        3300 + Math.sin(t * 0.11) * 300,
-        cz + Math.sin(ang) * 6500,
+        m.cx + Math.cos(ang) * m.r,
+        m.alt + Math.sin(t * 0.11) * 300,
+        m.cz + Math.sin(ang) * m.r,
       )
-      const mb = this.terrain.fromLatLon(45.8326, 6.8652)
-      this.camera.lookAt(mb.x, 3400, mb.z)
+      this.camera.lookAt(m.look)
       return
     }
     const g = this.glider
@@ -661,9 +929,9 @@ class Game {
     if (dist < 1) return { margin: p.y - gate.y, ridge: false }
     const ux = dx / dist, uz = dz / dist
     const w = this.cond.windVec
-    const vAir = V_MIN_SINK + 3 // rozumná přeskoková rychlost (~94 km/h)
+    const vAir = this.glider.spec.vMinSink + 3 // rozumná přeskoková rychlost (~94 km/h)
     const vGround = Math.max(5, vAir + w.x * ux + w.z * uz)
-    const ld = vGround / polarSink(vAir)
+    const ld = vGround / polarSink(vAir, this.glider.spec)
     let need = gate.y + dist / ld
     let ridge = false
     const steps = Math.min(40, Math.max(2, Math.ceil(dist / 300)))
@@ -737,22 +1005,54 @@ const _shA = new THREE.Vector3()
 const _shB = new THREE.Vector3()
 const _shC = new THREE.Vector3()
 const _shRight = new THREE.Vector3()
+const _gs = {}
 
-// ── bootstrap: terén + počasí paralelně ──
+// ── bootstrap: (výzva →) oblast → terén + počasí paralelně ──
 const loadingEl = document.getElementById('loading')
-Promise.all([Terrain.load(), loadWeather()])
-  .then(async ([terrain, weather]) => {
+
+async function boot() {
+  // odkaz na výzvu nese i oblast, nad kterou se letěla — ta má přednost
+  let challenge = null
+  const cid = new URLSearchParams(location.search).get('vyzva')
+  if (cid) {
+    try { challenge = await fetchGhost(cid) } catch (e) { console.warn('výzva nenačtena:', e) }
+  }
+  const region = (challenge && regionFromRef(challenge.region)) || currentRegion()
+  loadingEl.textContent = `Načítám: ${region.name}… ⛰`
+  const q = settings.get('quality')
+  const lowEnd = q === 'low' || (q !== 'high' && q !== 'med' && matchMedia('(pointer: coarse)').matches)
+  const weatherP = loadWeather(region.center.lat, region.center.lon)
+
+  let terrain, far = null
+  if (region.source === 'baked') {
+    terrain = await Terrain.load()
     // daleký horizont je bonus — když se nepovede, hra se rozjede bez něj
-    let far = null
-    const q = settings.get('quality')
-    const lowEnd = q === 'low' || (q !== 'high' && q !== 'med' && matchMedia('(pointer: coarse)').matches)
+    try { far = await FarTerrain.load(terrain, lowEnd ? 2 : 1) } catch (e) { console.warn('horizont nenačten:', e) }
+  } else {
+    const d = await loadOnlineTerrain(region, {
+      orthoZ: lowEnd ? 12 : 13,
+      onProgress: text => { loadingEl.textContent = `${region.name} — ${text}` },
+    })
+    terrain = new Terrain(d.meta, d.heights, d.cover, d.ortho)
     try {
-      far = await FarTerrain.load(terrain, lowEnd ? 2 : 1)
+      const f = await loadOnlineFar(region)
+      far = new FarTerrain(f.meta, f.heights, terrain, lowEnd ? 2 : 1)
     } catch (e) { console.warn('horizont nenačten:', e) }
-    new Game(terrain, weather, far)
-    loadingEl.style.display = 'none'
-  })
-  .catch(e => {
-    loadingEl.textContent = 'Chyba načítání: ' + e.message
-    console.error(e)
-  })
+  }
+  new Game(region, terrain, await weatherP, far, challenge)
+  loadingEl.style.display = 'none'
+  return region
+}
+
+boot().catch(e => {
+  console.error(e)
+  loadingEl.textContent = 'Chyba načítání: ' + e.message + ' '
+  // česká mapa závisí na cizích serverech — vždy musí jít vrátit se na Mont Blanc
+  if (currentRegion() !== CHAMONIX || location.search) {
+    const b = document.createElement('button')
+    b.textContent = '← Zpět na Mont Blanc'
+    b.style.cssText = 'margin-left:12px;padding:10px 18px;border-radius:10px;border:0;font:inherit;cursor:pointer'
+    b.addEventListener('click', () => switchRegion(CHAMONIX))
+    loadingEl.appendChild(b)
+  }
+})

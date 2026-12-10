@@ -1,8 +1,11 @@
-// ui.js — overlaye (start / cíl / náraz / žebříček) + letový HUD
-// (čas, rychlost, výška, variometr, brány). Jména jen přes textContent.
+// ui.js — overlaye (menu / cíl / náraz / žebříček / pilotní průkaz) + letový
+// HUD (čas, rychlost, výška, variometr, brány). Jména jen přes textContent.
 import { fetchBoard, submitScore, requestSession, getSavedName, saveName } from './leaderboard.js'
-
-const BEST_KEY = 'windflight-best-ms'
+import { REGIONS, regionById, customRegion } from './regions.js'
+import { GLIDERS } from './glider.js'
+import {
+  BADGES, GLIDER_UNLOCK, profile, rankName, gliderUnlocked, selectedGlider, getBest, streakNow, dailyDoneToday,
+} from './profile.js'
 
 export function formatTime(ms) {
   const s = ms / 1000
@@ -10,99 +13,278 @@ export function formatTime(ms) {
   return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`
 }
 
+/** Rozdíl proti duchovi: „−1.4 s“ (vedu) / „+2.3 s“ (ztrácím). */
+export function formatDelta(ms) {
+  return `${ms <= 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(1)} s`
+}
+
+const $ = id => document.getElementById(id)
+const TASK_ORDER = ['sprint', 'daily', 'race']
+const SEARCH = '__search'
+
 export class UI {
-  constructor({ weatherLabel, gateTotal, onStart, onRetry, onPause, onResume, onFree, onContinue }) {
-    this.startScreen = document.getElementById('start-screen')
-    this.winOverlay = document.getElementById('win-overlay')
-    this.crashOverlay = document.getElementById('crash-overlay')
-    this.boardOverlay = document.getElementById('board-overlay')
-    this.pauseOverlay = document.getElementById('pause-overlay')
-    this.hud = document.getElementById('hud')
-    this.gateMarker = document.getElementById('gate-marker')
-    this.nameInput = document.getElementById('player-name')
-    this.saveStatus = document.getElementById('save-status')
-    this.saveScoreBox = document.getElementById('save-score')
+  constructor(o) {
+    this.o = o
+    this.region = o.region
+    this.tasks = o.tasks
+    this.taskType = o.taskType
+    this.today = o.today
+    this.startScreen = $('start-screen')
+    this.winOverlay = $('win-overlay')
+    this.crashOverlay = $('crash-overlay')
+    this.boardOverlay = $('board-overlay')
+    this.pauseOverlay = $('pause-overlay')
+    this.hud = $('hud')
+    this.gateMarker = $('gate-marker')
+    this.nameInput = $('player-name')
+    this.saveStatus = $('save-status')
+    this.saveScoreBox = $('save-score')
     this.lastMs = null
+    this.lastTask = null
     this.runToken = null
-    this.lastBoard = null
+    this.boards = {}      // boardKey → poslední načtený žebříček
+    this.boardType = o.taskType
 
-    document.getElementById('weather-line').textContent = weatherLabel
-    this.weatherLabel = weatherLabel
-    for (const el of document.querySelectorAll('.gate-n')) el.textContent = gateTotal
+    $('start-sub').textContent = `Větroněm ${this.region.title}`
+    $('weather-line').textContent = o.weatherLabel
+    this.weatherLabel = o.weatherLabel
+    const online = this.region.source === 'online'
+    $('attribution').textContent = online
+      ? 'Letecké snímky © ČÚZK · výšky Mapzen / AWS Terrain Tiles · počasí Open-Meteo'
+      : 'Terén Copernicus DEM · pokrytí ESA WorldCover · počasí Open-Meteo'
+    $('attrib').textContent = online ? 'Ortofoto © ČÚZK · výšky Mapzen/AWS' : ''
 
-    document.getElementById('start-btn').addEventListener('click', onStart)
-    document.getElementById('retry-btn').addEventListener('click', onRetry)
-    document.getElementById('crash-retry-btn').addEventListener('click', onRetry)
-    document.getElementById('free-btn').addEventListener('click', () => onFree && onFree())
-    document.getElementById('crash-continue-btn').addEventListener('click', () => onContinue && onContinue())
-    document.getElementById('board-link').addEventListener('click', () => this.showBoard())
-    document.getElementById('board-close').addEventListener('click', () => this.boardOverlay.classList.add('hidden'))
-    document.getElementById('save-score-btn').addEventListener('click', () => this._submit())
-    this.nameInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') this._submit()
-      e.stopPropagation()
-    })
+    const on = (id, fn) => $(id).addEventListener('click', fn)
+    on('start-btn', () => o.onStart())
+    on('retry-btn', o.onRetry)
+    on('crash-retry-btn', o.onRetry)
+    on('free-btn', () => o.onFree())
+    on('crash-continue-btn', () => o.onContinue())
+    on('board-link', () => this.showBoard())
+    on('board-close', () => this.boardOverlay.classList.add('hidden'))
+    on('save-score-btn', () => this._submit())
+    on('share-btn', () => o.onShare())
+    for (const id of ['win-menu-btn', 'crash-menu-btn', 'pause-menu-btn']) on(id, () => o.onMenu())
+    on('help-link', () => $('help-overlay').classList.remove('hidden'))
+    on('help-close', () => $('help-overlay').classList.add('hidden'))
+    on('pilot-link', () => this.showPilot())
+    on('pilot-close', () => $('pilot-overlay').classList.add('hidden'))
+    $('pilot-line').addEventListener('click', () => this.showPilot())
+    // psaní do políček nesmí spouštět klávesy hry (R = restart, C = kokpit…)
+    for (const inp of [this.nameInput, $('place-input'), $('share-url')]) {
+      inp.addEventListener('keydown', e => e.stopPropagation())
+    }
+    this.nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') this._submit() })
     this.nameInput.value = getSavedName()
 
-    const muteBtn = document.getElementById('mute-btn')
+    const muteBtn = $('mute-btn')
     this.onMuteToggle = null
     muteBtn.addEventListener('click', () => {
       if (this.onMuteToggle) muteBtn.textContent = this.onMuteToggle() ? '🔇' : '🔊'
     })
 
-    document.getElementById('pause-btn').addEventListener('click', () => onPause && onPause())
-    document.getElementById('pause-restart-btn').addEventListener('click', onRetry)
+    on('pause-btn', () => o.onPause())
+    on('pause-restart-btn', o.onRetry)
     // stejné okno slouží jako pauza i jako nastavení z úvodní obrazovky
-    document.getElementById('pause-resume-btn').addEventListener('click', () => {
+    on('pause-resume-btn', () => {
       if (this._settingsMode) { this.hidePause(); this._settingsMode = false; return }
-      if (onResume) onResume()
+      o.onResume()
     })
-    document.getElementById('settings-link').addEventListener('click', () => this.openSettings())
+    on('settings-link', () => this.openSettings())
 
     this.onSens = null
-    const sens = document.getElementById('tilt-sens')
+    const sens = $('tilt-sens')
     sens.addEventListener('input', () => {
-      document.getElementById('tilt-sens-val').textContent = Math.round(sens.value * 100) + ' %'
+      $('tilt-sens-val').textContent = Math.round(sens.value * 100) + ' %'
       if (this.onSens) this.onSens(+sens.value)
     })
-    document.getElementById('invert-chk').addEventListener('change', e => {
+    $('invert-chk').addEventListener('change', e => {
       if (this.onInvertSet) this.onInvertSet(e.target.checked)
     })
-    document.getElementById('quality-sel').addEventListener('change', e => {
+    $('quality-sel').addEventListener('change', e => {
       if (this.onQuality) this.onQuality(e.target.value)
     })
-    document.getElementById('rotate-dismiss').addEventListener('click', () => {
+    on('rotate-dismiss', () => {
       document.body.classList.add('allow-portrait') // hráč trvá na portrétu
     })
 
     this.onModeToggle = null
     this.onInvertToggle = null
     this.onViewToggle = null
-    document.getElementById('mode-btn').addEventListener('click', () => this.onModeToggle && this.onModeToggle())
-    document.getElementById('invert-btn').addEventListener('click', () => this.onInvertToggle && this.onInvertToggle())
-    document.getElementById('view-btn').addEventListener('click', () => this.onViewToggle && this.onViewToggle())
+    on('mode-btn', () => this.onModeToggle && this.onModeToggle())
+    on('invert-btn', () => this.onInvertToggle && this.onInvertToggle())
+    on('view-btn', () => this.onViewToggle && this.onViewToggle())
 
-    this._refreshBest()
-    this.refreshBoards()
+    this._buildRegionSelect()
+    this._buildGliderSelect()
+    this._buildTaskCards()
+    this.refreshMenu()
   }
 
-  get best() {
-    const v = localStorage.getItem(BEST_KEY)
-    return v ? parseInt(v, 10) : null
-  }
-
-  _refreshBest() {
-    const b = this.best
-    document.getElementById('start-best').textContent = b ? `Tvůj rekord: ${formatTime(b)}` : ''
-  }
-
-  async refreshBoards() {
-    try {
-      this.lastBoard = await fetchBoard()
-      this._renderBoards()
-    } catch {
-      document.getElementById('start-top3').replaceChildren(this._muted('Žebříček není dostupný'))
+  // ── menu: mapa, kluzák, tratě ──────────────────────────────────────
+  _buildRegionSelect() {
+    const sel = $('region-sel')
+    const opt = (value, text) => {
+      const o = document.createElement('option')
+      o.value = value; o.textContent = text
+      sel.appendChild(o)
     }
+    for (const r of REGIONS) opt(r.id, `🗺 ${r.name}`)
+    if (this.region.custom) opt(this.region.id, `📍 ${this.region.name}`)
+    opt(SEARCH, '🔍 Jiné místo v Česku…')
+    sel.value = this.region.id
+    sel.addEventListener('change', () => {
+      if (sel.value === SEARCH) {
+        $('place-box').classList.remove('hidden')
+        $('place-input').focus()
+        return
+      }
+      const r = regionById(sel.value)
+      if (r && r.id !== this.region.id) this.o.onRegion(r)
+    })
+    $('place-go').addEventListener('click', () => this._searchPlace())
+    $('place-input').addEventListener('keydown', e => { if (e.key === 'Enter') this._searchPlace() })
+    $('place-geo').addEventListener('click', () => {
+      const box = $('place-results')
+      if (!navigator.geolocation) { box.replaceChildren(this._muted('Prohlížeč polohu nenabízí')); return }
+      box.replaceChildren(this._muted('Zjišťuji polohu…'))
+      navigator.geolocation.getCurrentPosition(
+        p => this.o.onRegion(customRegion(p.coords.latitude, p.coords.longitude, 'Moje poloha')),
+        () => box.replaceChildren(this._muted('Polohu se nepodařilo zjistit (funguje jen přes HTTPS a s povolením)')),
+        { timeout: 10000 },
+      )
+    })
+  }
+
+  /** Hledání obce / hory v Česku (Open-Meteo geocoding, bez klíče). */
+  async _searchPlace() {
+    const q = $('place-input').value.trim()
+    const box = $('place-results')
+    if (q.length < 2) return
+    box.replaceChildren(this._muted('Hledám…'))
+    try {
+      const url = 'https://geocoding-api.open-meteo.com/v1/search?count=6&language=cs&countryCode=CZ&name=' +
+        encodeURIComponent(q)
+      const r = await fetch(url, { signal: AbortSignal.timeout(8000) })
+      const hits = (await r.json()).results || []
+      box.replaceChildren()
+      if (!hits.length) { box.appendChild(this._muted('Nic nenalezeno — zkus název obce nebo hory')); return }
+      for (const h of hits) {
+        const b = document.createElement('button')
+        b.className = 'place-hit'
+        const where = [h.admin2, h.admin1].filter(Boolean).join(', ')
+        b.textContent = `${h.name}${where ? ' · ' + where : ''}${h.elevation ? ' · ' + Math.round(h.elevation) + ' m' : ''}`
+        b.addEventListener('click', () => this.o.onRegion(customRegion(h.latitude, h.longitude, h.name)))
+        box.appendChild(b)
+      }
+    } catch {
+      box.replaceChildren(this._muted('Hledání teď nejde, zkus to za chvíli'))
+    }
+  }
+
+  _buildGliderSelect() {
+    const sel = $('glider-sel')
+    sel.addEventListener('change', () => this.o.onGlider(sel.value))
+  }
+
+  _refreshGliders() {
+    const sel = $('glider-sel')
+    sel.replaceChildren()
+    for (const g of Object.values(GLIDERS)) {
+      const o = document.createElement('option')
+      const open = gliderUnlocked(g.id)
+      o.value = g.id
+      o.disabled = !open
+      o.textContent = open ? `✈ ${g.name} — ${g.note}` : `🔒 ${g.name} (${GLIDER_UNLOCK[g.id].hint})`
+      sel.appendChild(o)
+    }
+    sel.value = selectedGlider()
+  }
+
+  _buildTaskCards() {
+    for (const card of document.querySelectorAll('.task-card')) {
+      const type = card.dataset.task
+      const t = this.tasks[type]
+      card.classList.toggle('hidden', !t)
+      if (!t) continue
+      card.querySelector('small').textContent =
+        `${t.gates.length} ${t.gates.length < 5 ? 'brány' : 'bran'} · ${(t.lengthM / 1000).toFixed(0)} km`
+      card.addEventListener('click', () => { this.setTask(type); this.o.onTask(type) })
+    }
+  }
+
+  /** Zvýraznit vybranou trať a ukázat k ní nejlepší piloty. */
+  setTask(type) {
+    this.taskType = type
+    for (const card of document.querySelectorAll('.task-card')) {
+      card.classList.toggle('sel', card.dataset.task === type)
+    }
+    this._renderTop3()
+    this.refreshBoard(type)
+  }
+
+  /** Vše, co se v menu mění hraním: rekordy na kartách, série, odznaky, kluzáky. */
+  refreshMenu() {
+    for (const card of document.querySelectorAll('.task-card')) {
+      const type = card.dataset.task
+      const t = this.tasks[type]
+      if (!t) continue
+      const best = getBest(t.key)
+      let txt = best ? `rekord ${formatTime(best.ms)}` : ''
+      if (type === 'daily') {
+        const n = streakNow(this.today)
+        txt = (dailyDoneToday(this.today) && best ? `✔ ${formatTime(best.ms)}` : 'dnes ještě ne') +
+          (n ? ` · 🔥 ${n}` : '')
+      }
+      card.querySelector('.tc-best').textContent = txt
+    }
+    const n = Object.keys(profile().badges).length
+    const streak = streakNow(this.today)
+    $('pilot-line').textContent = `🎖 ${rankName()} · ${n}/${BADGES.length} odznaků` +
+      (streak ? ` · 🔥 série ${streak} ${streak === 1 ? 'den' : (streak < 5 ? 'dny' : 'dní')}` : '')
+    this._refreshGliders()
+    this.setTask(this.taskType)
+  }
+
+  setChallenge(text) {
+    const box = $('challenge-box')
+    box.textContent = text || ''
+    box.classList.toggle('hidden', !text)
+  }
+
+  showPilot() {
+    const p = profile()
+    $('pilot-rank').textContent = `${rankName()} · letů ${p.flights} · dokončených tratí ${p.finishes}` +
+      (p.freeBest ? ` · body za odvahu ${p.freeBest}` : '')
+    const list = $('badge-list')
+    list.replaceChildren()
+    for (const b of BADGES) {
+      const row = document.createElement('div')
+      row.className = 'badge' + (p.badges[b.id] ? ' have' : '')
+      const ic = document.createElement('span'); ic.className = 'ic'; ic.textContent = p.badges[b.id] ? b.icon : '🔒'
+      const nm = document.createElement('b'); nm.textContent = b.name
+      const ds = document.createElement('small'); ds.textContent = b.desc
+      row.append(ic, nm, ds)
+      list.appendChild(row)
+    }
+    $('pilot-gliders').textContent = 'Kluzáky: ' + Object.values(GLIDERS)
+      .map(g => `${gliderUnlocked(g.id) ? '✈' : '🔒'} ${g.name}${gliderUnlocked(g.id) ? '' : ' (' + GLIDER_UNLOCK[g.id].hint + ')'}`)
+      .join(' · ')
+    $('pilot-overlay').classList.remove('hidden')
+  }
+
+  // ── žebříčky ───────────────────────────────────────────────────────
+  async refreshBoard(type = this.taskType) {
+    const t = this.tasks[type]
+    if (!t || !t.boardKey) { this._renderTop3(); return }
+    try {
+      this.boards[t.boardKey] = await fetchBoard(t.boardKey)
+    } catch {
+      this.boards[t.boardKey] = null
+    }
+    this._renderTop3()
+    if (!this.boardOverlay.classList.contains('hidden')) this._renderBoard()
+    this._renderWinBoard()
   }
 
   _muted(text) {
@@ -112,43 +294,41 @@ export class UI {
     return el
   }
 
-  _renderBoards() {
-    const b = this.lastBoard
-    if (!b) return
-    const medals = ['🥇', '🥈', '🥉']
-    const src = (b.week && b.week.length) ? b.week : (b.allTime || [])
-    const box = document.getElementById('start-top3')
+  _row(prefix, e) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    const m = document.createElement('span'); m.textContent = prefix
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = e.name
+    const t = document.createElement('span'); t.className = 'time'; t.textContent = formatTime(e.ms)
+    row.append(m, n, t)
+    return row
+  }
+
+  _renderTop3() {
+    const box = $('start-top3')
     box.replaceChildren()
-    if (src.length) {
-      box.appendChild(this._muted('Nejrychlejší piloti:'))
-      src.slice(0, 3).forEach((e, i) => {
-        const row = document.createElement('div')
-        row.className = 'row'
-        const m = document.createElement('span'); m.textContent = medals[i]
-        const n = document.createElement('span'); n.className = 'name'; n.textContent = e.name
-        const t = document.createElement('span'); t.className = 'time'; t.textContent = formatTime(e.ms)
-        row.append(m, n, t)
-        box.appendChild(row)
-      })
-    }
-    this._fillList(document.getElementById('board-week'), b.week)
-    this._fillList(document.getElementById('board-alltime'), b.allTime)
-    document.getElementById('board-ath').textContent = b.ath
-      ? `👑 Rekord: ${b.ath.name} · ${formatTime(b.ath.ms)} (${b.ath.date})` : ''
-    const wb = document.getElementById('win-board')
+    const t = this.tasks[this.taskType]
+    if (!t) return
+    if (!t.boardKey) { box.appendChild(this._muted('Vlastní místo nemá žebříček — rekord a duch se ukládají u tebe')); return }
+    const b = this.boards[t.boardKey]
+    if (b === null) { box.appendChild(this._muted('Žebříček není dostupný')); return }
+    if (!b) return
+    const src = b.cols[0].list.length ? b.cols[0] : b.cols[1]
+    if (!src.list.length) { box.appendChild(this._muted(`${t.label}: zatím žádný výsledek — buď první`)); return }
+    const medals = ['🥇', '🥈', '🥉']
+    box.appendChild(this._muted(`${t.label} · ${src.title.toLowerCase()}:`))
+    src.list.slice(0, 3).forEach((e, i) => box.appendChild(this._row(medals[i], e)))
+  }
+
+  _renderWinBoard() {
+    const wb = $('win-board')
     wb.replaceChildren()
-    if (b.week && b.week.length) {
-      wb.appendChild(this._muted('TOP 10 tento týden:'))
-      b.week.forEach((e, i) => {
-        const row = document.createElement('div')
-        row.className = 'row'
-        const m = document.createElement('span'); m.textContent = medals[i] || `${i + 1}.`
-        const n = document.createElement('span'); n.className = 'name'; n.textContent = e.name
-        const t = document.createElement('span'); t.className = 'time'; t.textContent = formatTime(e.ms)
-        row.append(m, n, t)
-        wb.appendChild(row)
-      })
-    }
+    const t = this.lastTask
+    const b = t && t.boardKey && this.boards[t.boardKey]
+    if (!b || !b.cols[0].list.length) return
+    const medals = ['🥇', '🥈', '🥉']
+    wb.appendChild(this._muted(`${t.label} · ${b.cols[0].title.toLowerCase()}:`))
+    b.cols[0].list.forEach((e, i) => wb.appendChild(this._row(medals[i] || `${i + 1}.`, e)))
   }
 
   _fillList(ol, entries) {
@@ -169,7 +349,39 @@ export class UI {
     }
   }
 
-  /** Minimapa: podklad z heightmapy (hypsometrie+stín), trať, hráč. */
+  _renderBoard() {
+    const tabs = $('board-tabs')
+    tabs.replaceChildren()
+    for (const type of TASK_ORDER) {
+      const t = this.tasks[type]
+      if (!t || !t.boardKey) continue
+      const b = document.createElement('button')
+      b.textContent = t.label
+      b.classList.toggle('sel', type === this.boardType)
+      b.addEventListener('click', () => { this.boardType = type; this._renderBoard(); this.refreshBoard(type) })
+      tabs.appendChild(b)
+    }
+    const t = this.tasks[this.boardType]
+    const b = t && t.boardKey && this.boards[t.boardKey]
+    $('board-task').textContent = t && t.boardKey
+      ? `${this.region.name} · ${t.label}`
+      : 'Vlastní místo žebříček nemá'
+    for (const i of [0, 1]) {
+      $(`board-t${i}`).textContent = b ? b.cols[i].title : ''
+      this._fillList($(`board-l${i}`), b ? b.cols[i].list : [])
+    }
+    $('board-ath').textContent = b && b.ath
+      ? `👑 Rekord: ${b.ath.name} · ${formatTime(b.ath.ms)} (${b.ath.date})` : ''
+  }
+
+  showBoard() {
+    this.boardType = this.tasks[this.taskType] ? this.taskType : 'race'
+    this.boardOverlay.classList.remove('hidden')
+    this._renderBoard()
+    this.refreshBoard(this.boardType)
+  }
+
+  /** Minimapa: letecký snímek, nebo podklad z heightmapy (hypsometrie+stín); trať, hráč. */
   buildMinimap(terrain, gates) {
     const W = 240
     const H = Math.round(W * terrain.sizeZ / terrain.sizeX)
@@ -179,31 +391,35 @@ export class UI {
     const base = document.createElement('canvas')
     base.width = W; base.height = H
     const ctx = base.getContext('2d')
-    const img = ctx.createImageData(W, H)
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const wx = x / (W - 1) * terrain.sizeX
-        const wz = y / (H - 1) * terrain.sizeZ
-        const h = terrain.heightAt(wx, wz)
-        const hr = terrain.heightAt(Math.min(terrain.sizeX, wx + 120), wz)
-        const shade = Math.max(0.6, Math.min(1.25, 1 - (hr - h) / 260))
-        let r, g, b
-        if (h > 2800) { r = 244; g = 247; b = 250 }
-        else if (h > 2100) { r = 150; g = 142; b = 132 }
-        else if (h > 1500) { r = 118; g = 148; b = 98 }
-        else { r = 96; g = 138; b = 82 }
-        const i = (y * W + x) * 4
-        img.data[i] = r * shade; img.data[i + 1] = g * shade; img.data[i + 2] = b * shade
-        img.data[i + 3] = 255
+    if (terrain.ortho) {
+      ctx.drawImage(terrain.ortho, 0, 0, W, H)
+    } else {
+      const img = ctx.createImageData(W, H)
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const wx = x / (W - 1) * terrain.sizeX
+          const wz = y / (H - 1) * terrain.sizeZ
+          const h = terrain.heightAt(wx, wz)
+          const hr = terrain.heightAt(Math.min(terrain.sizeX, wx + 120), wz)
+          const shade = Math.max(0.6, Math.min(1.25, 1 - (hr - h) / 260))
+          let r, g, b
+          if (h > 2800) { r = 244; g = 247; b = 250 }
+          else if (h > 2100) { r = 150; g = 142; b = 132 }
+          else if (h > 1500) { r = 118; g = 148; b = 98 }
+          else { r = 96; g = 138; b = 82 }
+          const i = (y * W + x) * 4
+          img.data[i] = r * shade; img.data[i + 1] = g * shade; img.data[i + 2] = b * shade
+          img.data[i + 3] = 255
+        }
       }
+      ctx.putImageData(img, 0, 0)
     }
-    ctx.putImageData(img, 0, 0)
     this.mmBase = base
-    const cv = document.getElementById('minimap')
+    const cv = $('minimap')
     cv.width = W; cv.height = H
     this.mmCtx = cv.getContext('2d')
 
-    document.getElementById('map-btn').addEventListener('click', () => this.toggleMinimap())
+    $('map-btn').addEventListener('click', () => this.toggleMinimap())
     addEventListener('wf-map', () => this.toggleMinimap())
     addEventListener('keydown', e => {
       if (e.code === 'Tab') { e.preventDefault(); this.toggleMinimap() }
@@ -212,27 +428,36 @@ export class UI {
 
   toggleMinimap() {
     this.mmOn = !this.mmOn
-    document.getElementById('minimap').style.display = this.mmOn ? 'block' : 'none'
+    $('minimap').style.display = this.mmOn ? 'block' : 'none'
   }
 
-  updateMinimap(pos, heading, currentGate) {
+  /** @param ghost {x,z} | null — poloha ducha (modrý bod) */
+  updateMinimap(pos, heading, currentGate, showGates = true, ghost = null) {
     if (!this.mmOn || !this.mmCtx) return
     const c = this.mmCtx, W = this.mmW, H = this.mmH, t = this.mmTerrain
     c.drawImage(this.mmBase, 0, 0)
     const px = x => x / t.sizeX * W
     const pz = z => z / t.sizeZ * H
-    // trať
-    c.strokeStyle = 'rgba(255,255,255,0.55)'
-    c.lineWidth = 1.5
-    c.beginPath()
-    this.mmGates.list.forEach((g, i) => i ? c.lineTo(px(g.x), pz(g.z)) : c.moveTo(px(g.x), pz(g.z)))
-    c.stroke()
-    this.mmGates.list.forEach((g, i) => {
-      c.fillStyle = g.done ? 'rgba(55,214,122,0.65)' : (i === currentGate ? '#37d67a' : 'rgba(255,255,255,0.85)')
+    if (showGates) {
+      // trať
+      c.strokeStyle = 'rgba(255,255,255,0.55)'
+      c.lineWidth = 1.5
       c.beginPath()
-      c.arc(px(g.x), pz(g.z), i === currentGate ? 5 : 3.4, 0, Math.PI * 2)
+      this.mmGates.list.forEach((g, i) => i ? c.lineTo(px(g.x), pz(g.z)) : c.moveTo(px(g.x), pz(g.z)))
+      c.stroke()
+      this.mmGates.list.forEach((g, i) => {
+        c.fillStyle = g.done ? 'rgba(55,214,122,0.65)' : (i === currentGate ? '#37d67a' : 'rgba(255,255,255,0.85)')
+        c.beginPath()
+        c.arc(px(g.x), pz(g.z), i === currentGate ? 5 : 3.4, 0, Math.PI * 2)
+        c.fill()
+      })
+    }
+    if (ghost) {
+      c.fillStyle = '#7cc4ff'
+      c.beginPath()
+      c.arc(px(ghost.x), pz(ghost.z), 3.2, 0, Math.PI * 2)
       c.fill()
-    })
+    }
     // hráč: trojúhelníček po směru letu
     const x = px(pos.x), y = pz(pos.z)
     c.save()
@@ -247,7 +472,7 @@ export class UI {
 
   /** @param secToImpact 0 = čisto, jinak sekundy do nárazu podle dráhy letu */
   setTerrainWarn(secToImpact) {
-    const el = document.getElementById('terrain-warn')
+    const el = $('terrain-warn')
     el.classList.toggle('show', secToImpact > 0)
     if (secToImpact > 0) {
       el.textContent = secToImpact < 4 ? '⛰ TERÉN — VYBER TO!' : '⛰ terén v dráze letu'
@@ -257,31 +482,33 @@ export class UI {
 
   showPause(info) {
     this._settingsMode = false
-    document.getElementById('pause-title').textContent = '⏸ Pauza'
-    document.getElementById('pause-info').textContent = info || 'Čas letu stojí'
-    document.getElementById('pause-resume-btn').innerHTML = '▶&nbsp; Pokračovat'
-    document.getElementById('pause-restart-btn').style.display = ''
+    $('pause-title').textContent = '⏸ Pauza'
+    $('pause-info').textContent = info || 'Čas letu stojí'
+    $('pause-resume-btn').innerHTML = '▶&nbsp; Pokračovat'
+    $('pause-restart-btn').style.display = ''
+    $('pause-menu-btn').style.display = ''
     this.pauseOverlay.classList.remove('hidden')
     this.setCountdown(0)
   }
 
   openSettings() {
     this._settingsMode = true
-    document.getElementById('pause-title').textContent = '⚙ Nastavení'
-    document.getElementById('pause-info').textContent = 'Platí hned a pamatuje se'
-    document.getElementById('pause-resume-btn').textContent = 'Zavřít'
-    document.getElementById('pause-restart-btn').style.display = 'none'
+    $('pause-title').textContent = '⚙ Nastavení'
+    $('pause-info').textContent = 'Platí hned a pamatuje se'
+    $('pause-resume-btn').textContent = 'Zavřít'
+    $('pause-restart-btn').style.display = 'none'
+    $('pause-menu-btn').style.display = 'none'
     this.pauseOverlay.classList.remove('hidden')
   }
 
   /** Naplnit ovládací prvky nastavení podle skutečného stavu. */
   syncSettings({ sens, invertY, isTouch, quality }) {
-    document.getElementById('tilt-sens').value = sens
-    document.getElementById('tilt-sens-val').textContent = Math.round(sens * 100) + ' %'
-    document.getElementById('invert-chk').checked = !!invertY
-    document.getElementById('quality-sel').value = quality || 'auto'
+    $('tilt-sens').value = sens
+    $('tilt-sens-val').textContent = Math.round(sens * 100) + ' %'
+    $('invert-chk').checked = !!invertY
+    $('quality-sel').value = quality || 'auto'
     // citlivost náklonu nemá na desktopu co ovlivnit
-    document.getElementById('row-sens').classList.toggle('hidden', !isTouch)
+    $('row-sens').classList.toggle('hidden', !isTouch)
     // směr výšky ale ANO — platí i pro šipky a myš, a tlačítko ⇅ je jen
     // na mobilu, takže na desktopu je tenhle řádek jediná cesta k přepnutí
   }
@@ -290,14 +517,14 @@ export class UI {
 
   /** n>0 = zobraz číslo odpočtu, 0 = schovej. */
   setCountdown(n) {
-    const el = document.getElementById('countdown')
+    const el = $('countdown')
     el.classList.toggle('show', n > 0)
     if (n > 0) el.textContent = String(n)
   }
 
   /** Krátká zpráva uprostřed nahoře (přepnutí režimu, kamera, pauza…). */
   toast(text, ms = 1900) {
-    const el = document.getElementById('toast')
+    const el = $('toast')
     el.textContent = text
     el.classList.add('show')
     clearTimeout(this._toastT)
@@ -305,17 +532,17 @@ export class UI {
   }
 
   setViewUi(camMode) {
-    document.getElementById('view-btn').textContent = camMode === 'cockpit' ? '👁 Kokpit' : '🎥 Zvenku'
+    $('view-btn').textContent = camMode === 'cockpit' ? '👁 Kokpit' : '🎥 Zvenku'
   }
 
   /** Stav přepínačů ovládání podle FlightControls. */
   setControlUi({ mode, invertY, tiltAvailable }) {
-    const mb = document.getElementById('mode-btn')
+    const mb = $('mode-btn')
     mb.textContent = mode === 'tilt' ? '📱 Náklon' : '✋ Dotyk'
     // bez povoleného senzoru není mezi čím přepínat
     mb.style.display = tiltAvailable ? 'block' : 'none'
-    document.getElementById('invert-btn').textContent = invertY ? '⇅ Obráceně' : '⇅ Klasicky'
-    document.getElementById('tilt-hint').textContent = mode === 'tilt'
+    $('invert-btn').textContent = invertY ? '⇅ Obráceně' : '⇅ Klasicky'
+    $('tilt-hint').textContent = mode === 'tilt'
       ? 'Náklon telefonu · dvojklep = rekalibrace držení'
       : (tiltAvailable
         ? 'Táhni prstem po obrazovce = knipl'
@@ -328,43 +555,55 @@ export class UI {
   }
 
   // ── obrazovky ──
+  showMenu() {
+    for (const el of [this.winOverlay, this.crashOverlay, this.boardOverlay, this.pauseOverlay]) {
+      el.classList.add('hidden')
+    }
+    this._hideFlightHud()
+    this.refreshMenu()
+    this.startScreen.classList.remove('hidden')
+  }
+
   showFlying(isTouch, runMode = 'race') {
     this.startScreen.classList.add('hidden')
     this.winOverlay.classList.add('hidden')
     this.crashOverlay.classList.add('hidden')
     this.boardOverlay.classList.add('hidden')
     this.pauseOverlay.classList.add('hidden')
+    $('place-box').classList.add('hidden')
     this.setCountdown(0)
     this.hud.classList.add('visible')
     const free = runMode === 'free'
-    document.getElementById('gate-info').style.display = free ? 'none' : 'block'
-    document.getElementById('free-badge').style.display = free ? 'block' : 'none'
-    document.getElementById('vario-gauge').classList.add('visible')
-    document.getElementById('tilt-hint').style.display = isTouch ? 'block' : 'none'
-    document.getElementById('ctrl-btns').classList.toggle('visible', !!isTouch)
+    $('gate-info').style.display = free ? 'none' : 'block'
+    $('free-badge').style.display = free ? 'block' : 'none'
+    $('vario-gauge').classList.add('visible')
+    $('tilt-hint').style.display = isTouch ? 'block' : 'none'
+    $('ctrl-btns').classList.toggle('visible', !!isTouch)
   }
 
   _hideFlightHud() {
     this.hud.classList.remove('visible')
-    document.getElementById('gate-info').style.display = 'none'
-    document.getElementById('free-badge').style.display = 'none'
-    document.getElementById('vario-gauge').classList.remove('visible')
-    document.getElementById('tilt-hint').style.display = 'none'
-    document.getElementById('ctrl-btns').classList.remove('visible')
-    document.getElementById('stall-warn').classList.remove('show')
+    $('gate-info').style.display = 'none'
+    $('free-badge').style.display = 'none'
+    $('vario-gauge').classList.remove('visible')
+    $('tilt-hint').style.display = 'none'
+    $('ctrl-btns').classList.remove('visible')
+    $('stall-warn').classList.remove('show')
     this.setTerrainWarn(0)
     this.pauseOverlay.classList.add('hidden')
     this.setCountdown(0)
     this.gateMarker.style.display = 'none'
+    $('thermal-marker').style.display = 'none'
   }
 
   /** Statistika letu na výsledkovce — z čeho se dá poučit i chlubit. */
   _renderStats(stats) {
-    const box = document.getElementById('win-stats')
+    const box = $('win-stats')
     box.replaceChildren()
     if (!stats) return
     const items = [
       ['Nejvyšší bod', `${Math.round(stats.maxAlt)} m`],
+      ['Převýšení', `${Math.round(stats.gain)} m`],
       ['Nejlepší stoupák', `${stats.maxClimb > 0 ? '+' : ''}${stats.maxClimb.toFixed(1)} m/s`],
       ['Nejvyšší rychlost', `${Math.round(stats.maxSpeed)} km/h`],
       ['Uletěno', `${(stats.distM / 1000).toFixed(1)} km`],
@@ -380,57 +619,88 @@ export class UI {
     }
   }
 
-  showWin(ms, scoring = true, stats = null) {
-    this._renderStats(stats)
-    this.lastMs = scoring ? ms : null
-    const prev = this.best
-    const rec = scoring && (!prev || ms < prev)
-    if (rec) localStorage.setItem(BEST_KEY, String(Math.round(ms)))
-    document.getElementById('final-time').textContent = formatTime(ms)
-    document.getElementById('win-cond').textContent = this.weatherLabel
-    document.getElementById('record-badge').classList.toggle('show', rec)
-    // let restartovaný u brány se do žebříčku nepočítá
-    this.saveScoreBox.classList.toggle('done', !scoring)
-    this.saveStatus.textContent = scoring ? '' : 'Let pokračoval od brány — mimo žebříček.'
-    this.saveStatus.className = scoring ? '' : 'muted'
-    const btn = document.getElementById('save-score-btn')
+  _badgeText(list) {
+    return (list || []).map(b => `${b.icon} Nový odznak: ${b.name}`).join(' · ')
+  }
+
+  /**
+   * @param r { ms, task, stats, isRecord, rivalText, newBadges,
+   *            boardNote } — boardNote = proč let nejde do žebříčku (jinak null)
+   */
+  showWin(r) {
+    this._renderStats(r.stats)
+    this.lastTask = r.task
+    this.lastMs = r.boardNote ? null : r.ms
+    $('final-time').textContent = formatTime(r.ms)
+    $('win-sub').textContent = `${r.task.label} · ${this.region.name} · ${r.task.gates.length} ` +
+      `${r.task.gates.length < 5 ? 'brány' : 'bran'}`
+    $('win-cond').textContent = this.weatherLabel
+    $('record-badge').classList.toggle('show', !!r.isRecord)
+    $('rival-line').textContent = r.rivalText || ''
+    $('new-badges').textContent = this._badgeText(r.newBadges)
+    this.saveScoreBox.classList.toggle('done', !!r.boardNote)
+    this.saveStatus.textContent = r.boardNote || ''
+    this.saveStatus.className = r.boardNote ? 'muted' : ''
+    const btn = $('save-score-btn')
     btn.disabled = false
     btn.textContent = 'Uložit výsledek'
     this.nameInput.value = getSavedName()
+    // sdílet jde jen celý let od startu (má ducha i platný čas)
+    $('share-btn').style.display = r.canShare ? '' : 'none'
+    $('share-btn').disabled = false
+    $('share-url').classList.add('hidden')
+    $('card-link').classList.add('hidden')
     this.winOverlay.classList.remove('hidden')
     this._hideFlightHud()
-    this._refreshBest()
-    this.refreshBoards()
+    this._renderWinBoard()
+    this.refreshBoard(r.task.type)
   }
 
-  showCrash(gatesDone, gateTotal, tip, canContinue) {
-    document.getElementById('crash-info').textContent = gateTotal
+  /** Výsledková karta ke stažení (odkaz pod tlačítky). */
+  setCard(canvas) {
+    const a = $('card-link')
+    try {
+      a.href = canvas.toDataURL('image/jpeg', 0.86)
+      a.classList.remove('hidden')
+    } catch { /* plátno nejde přečíst — karta prostě nebude */ }
+  }
+
+  showShareUrl(url) {
+    const inp = $('share-url')
+    inp.value = url
+    inp.classList.remove('hidden')
+    inp.select()
+  }
+
+  showCrash({ gatesDone, gateTotal, tip, canContinue, proxText, newBadges }) {
+    $('crash-info').textContent = gateTotal
       ? `Proletěno bran: ${gatesDone} z ${gateTotal}`
       : 'Konec volného letu'
-    document.getElementById('crash-tip').textContent = tip || ''
-    document.getElementById('crash-continue-btn').style.display = canContinue ? '' : 'none'
+    $('crash-tip').textContent = tip || ''
+    $('crash-prox').textContent = proxText || ''
+    $('crash-badges').textContent = this._badgeText(newBadges)
+    $('crash-continue-btn').style.display = canContinue ? '' : 'none'
     this.crashOverlay.classList.remove('hidden')
     this._hideFlightHud()
   }
 
-  showBoard() {
-    this.refreshBoards()
-    this.boardOverlay.classList.remove('hidden')
-  }
-
   // ── HUD ──
-  gatePassed(done, total) {
-    const el = document.getElementById('gate-flash')
-    el.textContent = done >= total ? '🏁 CÍL!' : `✔ Brána ${done}/${total}`
-    el.classList.remove('show')
+  /** @param deltaMs rozdíl proti duchovi na téhle bráně (null = není s kým měřit) */
+  gatePassed(done, total, deltaMs = null) {
+    const el = $('gate-flash')
+    const base = done >= total ? '🏁 CÍL!' : `✔ Brána ${done}/${total}`
+    el.textContent = deltaMs == null ? base : `${base} · ${formatDelta(deltaMs)}`
+    el.className = deltaMs == null ? '' : (deltaMs <= 0 ? 'ahead' : 'behind')
     void el.offsetWidth
     el.classList.add('show')
   }
 
+  setFree(text) { $('free-badge').textContent = text }
+
   setGateInfo(num, total, name, distM, glide) {
-    document.getElementById('gate-text').textContent =
+    $('gate-text').textContent =
       `⭘ ${num}/${total} ${name} · ${distM > 1500 ? (distM / 1000).toFixed(1) + ' km' : Math.round(distM) + ' m'}`
-    const el = document.getElementById('gate-glide')
+    const el = $('gate-glide')
     if (!glide) { el.textContent = ''; return }
     const m = Math.round(glide.margin)
     // ▲ = tolik metrů přiletím nad bránu, ▼ = tolik mi chybí
@@ -439,43 +709,45 @@ export class UI {
   }
 
   setVarioAvg(v) {
-    document.getElementById('hud-vario-avg').textContent = (v > 0 ? '+' : '') + v.toFixed(1)
+    $('hud-vario-avg').textContent = (v > 0 ? '+' : '') + v.toFixed(1)
   }
 
-  updateHud({ ms, speedKmh, altM, aglM, vario, stalled, slow, headingDeg, windDirDeg, stfKmh }) {
-    document.getElementById('hud-time').textContent = formatTime(ms)
-    document.getElementById('hud-speed').textContent = Math.round(speedKmh)
-    document.getElementById('hud-alt').textContent = Math.round(altM)
-    document.getElementById('hud-agl').textContent = Math.round(aglM)
-    const v = document.getElementById('hud-vario')
+  updateHud({ ms, speedKmh, altM, aglM, vario, stalled, slow, headingDeg, windDirDeg, stfKmh, climbKmh, vMaxKmh }) {
+    $('hud-time').textContent = formatTime(ms)
+    $('hud-speed').textContent = Math.round(speedKmh)
+    $('hud-alt').textContent = Math.round(altM)
+    $('hud-agl').textContent = Math.round(aglM)
+    const v = $('hud-vario')
     v.textContent = (vario > 0 ? '+' : '') + vario.toFixed(1)
     v.className = vario > 0.2 ? 'up' : vario < -2 ? 'down' : ''
-    const needle = document.getElementById('vario-needle')
+    const needle = $('vario-needle')
     needle.style.transform = `translateY(${-Math.max(-5, Math.min(5, vario)) * 9}px)`
     needle.style.background = vario > 0.2 ? '#7dffb0' : (vario < -2 ? '#ff9c8f' : '#dfe9f2')
-    document.getElementById('stall-warn').classList.toggle('show', stalled || slow)
-    document.getElementById('hud-agl').classList.toggle('low', aglM < 150)
+    $('stall-warn').classList.toggle('show', stalled || slow)
+    $('hud-agl').classList.toggle('low', aglM < 150)
     // šipka: KAM vítr fouká, v souřadnicích obrazovky (nahoře = můj kurz)
     const rel = (windDirDeg + 180) - headingDeg
-    document.getElementById('wind-arrow').style.transform = `rotate(${rel}deg)`
+    $('wind-arrow').style.transform = `rotate(${rel}deg)`
     // speed-to-fly: ve stoupání zpomal k minimálnímu opadání, v klesáku utíkej
-    const stf = vario > 0.4 ? 85 : Math.round(Math.min(175, stfKmh) / 5) * 5
-    document.getElementById('hud-stf').textContent = stf
+    const stf = vario > 0.4 ? Math.round(climbKmh / 5) * 5 : Math.round(Math.min(vMaxKmh - 30, stfKmh) / 5) * 5
+    $('hud-stf').textContent = stf
   }
 
   async _submit() {
-    if (this.lastMs == null) return
+    if (this.lastMs == null || !this.lastTask || !this.lastTask.boardKey) return
     const name = this.nameInput.value.trim()
     if (!name) { this.nameInput.focus(); return }
     saveName(name)
-    const btn = document.getElementById('save-score-btn')
+    const key = this.lastTask.boardKey
+    const btn = $('save-score-btn')
     btn.disabled = true
     btn.textContent = 'Ukládám…'
     try {
       if (!this.runToken) this.runToken = await requestSession()
-      const resp = await submitScore(name, this.lastMs, this.runToken)
-      this.lastBoard = resp.board || resp
-      this._renderBoards()
+      const resp = await submitScore(name, this.lastMs, this.runToken, key)
+      this.boards[key] = resp.board || resp
+      this._renderWinBoard()
+      this._renderTop3()
       this.saveScoreBox.classList.add('done')
       this.saveStatus.textContent = '✅ Uloženo do žebříčku.'
       this.saveStatus.className = 'ok'

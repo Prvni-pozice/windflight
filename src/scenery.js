@@ -1,4 +1,5 @@
-// scenery.js — orientační body v údolí: Chamonix, vesnice, letiště.
+// scenery.js — orientační body v údolí: vesnice a letiště oblasti (regions.js).
+// Česká místa domky nemají — vesnice tam ukazuje letecký snímek.
 // Nízkopolygonové "domečky" (InstancedMesh) — z výšky čitelné, levné.
 import * as THREE from 'three'
 
@@ -11,14 +12,6 @@ function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
-
-// [lat, lon, počet domů, poloměr m]
-const TOWNS = [
-  [45.9237, 6.8694, 160, 900, 'Chamonix'],
-  [45.9790, 6.9260, 60, 500, 'Argentière'],
-  [45.8905, 6.7990, 70, 550, 'Les Houches'],
-  [45.9450, 6.8880, 30, 300, 'Les Praz'],
-]
 
 /** Měkký kulatý bod pro rozsvícená okna. */
 function glowSprite(rgb) {
@@ -36,7 +29,9 @@ function glowSprite(rgb) {
   return t
 }
 
-export function buildScenery(scene, terrain, sun = { elevDeg: 90 }) {
+export function buildScenery(scene, terrain, sun = { elevDeg: 90 }, region = {}) {
+  const TOWNS = region.towns || []
+  if (!TOWNS.length) return
   const rng = mulberry32(777)
   let total = 0
   for (const t of TOWNS) total += t[2]
@@ -105,15 +100,16 @@ export function buildScenery(scene, terrain, sun = { elevDeg: 90 }) {
     scene.add(lights)
   }
 
-  // letiště Chamonix (u cíle) — světlý pás v ose údolí
-  const strip = terrain.fromLatLon(45.9286, 6.8622)
+  // letiště (u cíle) — světlý pás v ose údolí
+  if (!region.runway) return
+  const strip = terrain.fromLatLon(region.runway.lat, region.runway.lon)
   const stripH = terrain.heightAt(strip.x, strip.z)
   const runway = new THREE.Mesh(
     new THREE.PlaneGeometry(40, 620),
     new THREE.MeshLambertMaterial({ color: 0xb8bcc0 }),
   )
   runway.rotation.x = -Math.PI / 2
-  runway.rotation.z = 0.5 // podél údolí
+  runway.rotation.z = region.runway.rot // podél údolí
   runway.position.set(strip.x, stripH + 1, strip.z)
   scene.add(runway)
   // cirry se přestěhovaly do atmosphere.js — řídí je skutečná vysoká oblačnost

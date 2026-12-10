@@ -13,13 +13,90 @@ export const V_STALL = 16.5    // m/s (~59 km/h)
 export const V_MAX = 58        // m/s (~209 km/h)
 const SINK_MIN = 0.58          // m/s opadání při V_MIN_SINK (výkonný větroň, L/D ~42)
 
-export function polarSink(v) {
-  const dv = v - V_MIN_SINK
-  return SINK_MIN + (dv > 0 ? 0.0042 : 0.010) * dv * dv
+/**
+ * Kluzáky. Každý je kompromis, ne jen „lepší“: Blaník krouží pomalu a těsně
+ * (v termice ho nic nepředčí), ale při přeskoku padá; závodní speciál letí
+ * rychle a daleko, jenže se s ním hůř točí a dřív se přetáhne.
+ *   vMinSink/sinkMin — vrchol poláry, kFast/kSlow — jak rychle se od něj horší
+ *   vTrim/vSpan — rychlost s kniplem v klidu a rozsah, který knipl ovládá
+ */
+export const GLIDERS = {
+  standard: {
+    id: 'standard', name: 'Standard 15 m', note: 'vyvážený — klouzavost 42',
+    vMinSink: V_MIN_SINK, vStall: V_STALL, vMax: V_MAX, sinkMin: SINK_MIN,
+    kFast: 0.0042, kSlow: 0.010, vTrim: 27, vSpan: 17,
+    look: { body: 0xf2f4f6, accent: 0xd03a2c, span: 1 },
+  },
+  blanik: {
+    id: 'blanik', name: 'L-13 Blaník', note: 'pomalý a hodný — král termiky, přeskoky bolí',
+    vMinSink: 19, vStall: 14, vMax: 50, sinkMin: 0.74,
+    kFast: 0.0075, kSlow: 0.012, vTrim: 23, vSpan: 15,
+    look: { body: 0xc9ced3, accent: 0x2a5fa8, span: 1.06 },
+  },
+  racer: {
+    id: 'racer', name: 'Závodní 18 m', note: 'rychlý a doletí daleko — hůř krouží, dřív se přetáhne',
+    vMinSink: 26, vStall: 19, vMax: 68, sinkMin: 0.52,
+    kFast: 0.0030, kSlow: 0.013, vTrim: 31, vSpan: 20,
+    look: { body: 0xf6f7f8, accent: 0x1d2b4a, span: 1.2 },
+  },
+}
+
+export function polarSink(v, spec = GLIDERS.standard) {
+  const dv = v - spec.vMinSink
+  return spec.sinkMin + (dv > 0 ? spec.kFast : spec.kSlow) * dv * dv
+}
+
+/** Model větroně (nos na −z). Sdílí ho hráč i duch (ten průsvitný). */
+export function buildGliderModel({ body = 0xf2f4f6, accent = 0xd03a2c, span = 1, ghost = false } = {}) {
+  const g = new THREE.Group()
+  const extra = ghost ? { transparent: true, opacity: 0.42, depthWrite: false } : {}
+  // Kluzák je v chase kameře pořád na očích, tak ať má lesk laminátu.
+  const white = new THREE.MeshPhongMaterial({ color: body, shininess: 70, specular: 0x9aa4ad, ...extra })
+  const red = new THREE.MeshPhongMaterial({ color: accent, shininess: 60, specular: 0x8a5c56, ...extra })
+
+  // trup: štíhlý, kapkovitý
+  const fus = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 6.4, 6, 10), white)
+  fus.rotation.x = Math.PI / 2
+  g.add(fus)
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.44, 10, 8), red)
+  nose.position.z = -3.6
+  nose.scale.z = 1.6
+  g.add(nose)
+  // kabina
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(0.4, 10, 8),
+    new THREE.MeshPhongMaterial({
+      color: 0x2b3a4e, shininess: 110, specular: 0xcfe4ff,
+      transparent: true, opacity: ghost ? 0.3 : 0.75, depthWrite: !ghost,
+    }),
+  )
+  canopy.position.set(0, 0.32, -2.1)
+  canopy.scale.set(0.8, 0.62, 1.7)
+  g.add(canopy)
+  // křídla: rozpětí 15 m (× span), mírné vzepětí, barevné konce
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(7.4 * span, 0.13, 1.05), white)
+    wing.position.set(side * 3.75 * span, 0.18 + 0.12, -1.4)
+    wing.rotation.z = side * 0.055
+    g.add(wing)
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.8), red)
+    tip.position.set(side * 7.35 * span, 0.32, -1.45)
+    tip.rotation.z = side * 0.055
+    g.add(tip)
+  }
+  // ocasní T-plochy
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.5, 0.9), white)
+  fin.position.set(0, 0.8, 3.2)
+  g.add(fin)
+  const stab = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.09, 0.7), red)
+  stab.position.set(0, 1.5, 3.25)
+  g.add(stab)
+  return g
 }
 
 export class Glider {
-  constructor(scene) {
+  constructor(scene, spec = GLIDERS.standard) {
+    this.spec = spec
     this.pos = new THREE.Vector3()
     this.heading = 0        // rad, 0 = sever (−z), kladně po směru hodin
     this.bank = 0           // rad, kladně doprava
@@ -32,12 +109,23 @@ export class Glider {
     this._buildModel(scene)
   }
 
+  /** Přesednout do jiného kluzáku (mění poláru i vzhled). */
+  setSpec(spec) {
+    if (spec === this.spec) return
+    this.spec = spec
+    const scene = this.model.parent
+    scene.remove(this.model)
+    this.model = buildGliderModel(spec.look)
+    this.model.position.copy(this.pos)
+    scene.add(this.model)
+  }
+
   reset(pos, heading) {
     this.pos.copy(pos)
     this.heading = heading
     this.bank = 0
     this.theta = 0
-    this.v = 28
+    this.v = this.spec.vTrim + 1
     this.vario = 0
     this.stalled = 0
     this._stallSink = 0
@@ -63,8 +151,9 @@ export class Glider {
   update(dt, input, lift, wind, terrain) {
     if (this.crashed) return
 
+    const sp = this.spec
     // účinnost kormidel podle rychlosti (dynamický tlak)
-    const eff = Math.min(1, (this.v / 24) ** 2)
+    const eff = Math.min(1, (this.v / (sp.vTrim - 3)) ** 2)
 
     // náklon: pomalejší při malé rychlosti, v přetažení skoro neřídí
     const bankTarget = input.roll * 0.96 * (this.stalled > 0 ? 0.25 : 1)
@@ -76,8 +165,8 @@ export class Glider {
       this.stalled -= dt
       thetaTarget = 0.5 // nos padá sám, dokud se neobnoví proudění
       this.bank += Math.sin(performance.now() * 0.006) * 0.22 * dt // buffet
-      if (this.v > V_STALL + 3 && this.stalled > 0.6) this.stalled = 0.6 // rychlost zpět → dozotavení
-    } else if (this.v < V_STALL) {
+      if (this.v > sp.vStall + 3 && this.stalled > 0.6) this.stalled = 0.6 // rychlost zpět → dozotavení
+    } else if (this.v < sp.vStall) {
       this.stalled = 2.4
     }
 
@@ -89,7 +178,7 @@ export class Glider {
 
     // rychlost: pomalu k rovnovážné pro daný sklon; podélné zrychlení
     // omezeno na ~1/3 g (větroň není auto — nabírání/vybíjení trvá)
-    const vEq = Math.max(9, Math.min(V_MAX, 27 + (this.theta / 0.40) * 17))
+    const vEq = Math.max(9, Math.min(sp.vMax, sp.vTrim + (this.theta / 0.40) * sp.vSpan))
     const accel = Math.max(-3.2, Math.min(3.2, (vEq - this.v) * 0.45))
     const dv = accel * dt
     this.v += dv
@@ -100,7 +189,7 @@ export class Glider {
 
     // opadání (v náklonu horší) + prostředí; propad z přetažení nabíhá
     // plynule (odtržení proudění není skokové) — žádné cuknutí
-    const sink = polarSink(this.v) * Math.pow(1 / Math.max(0.35, Math.cos(this.bank)), 1.5)
+    const sink = polarSink(this.v, sp) * Math.pow(1 / Math.max(0.35, Math.cos(this.bank)), 1.5)
     const stallTarget = this.stalled > 0 ? -2.8 : 0
     this._stallSink += (stallTarget - this._stallSink) * Math.min(1, dt * 2.2)
     const wAir = lift - sink + this._stallSink
@@ -132,51 +221,8 @@ export class Glider {
   }
 
   _buildModel(scene) {
-    const g = new THREE.Group()
-    // Kluzák je v chase kameře pořád na očích, tak ať má lesk laminátu.
-    const white = new THREE.MeshPhongMaterial({ color: 0xf2f4f6, shininess: 70, specular: 0x9aa4ad })
-    const red = new THREE.MeshPhongMaterial({ color: 0xd03a2c, shininess: 60, specular: 0x8a5c56 })
-
-    // trup: štíhlý, kapkovitý
-    const fus = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 6.4, 6, 10), white)
-    fus.rotation.x = Math.PI / 2
-    g.add(fus)
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.44, 10, 8), red)
-    nose.position.z = -3.6
-    nose.scale.z = 1.6
-    g.add(nose)
-    // kabina
-    const canopy = new THREE.Mesh(
-      new THREE.SphereGeometry(0.4, 10, 8),
-      new THREE.MeshPhongMaterial({
-        color: 0x2b3a4e, shininess: 110, specular: 0xcfe4ff,
-        transparent: true, opacity: 0.75,
-      }),
-    )
-    canopy.position.set(0, 0.32, -2.1)
-    canopy.scale.set(0.8, 0.62, 1.7)
-    g.add(canopy)
-    // křídla: rozpětí 15 m, mírné vzepětí, červené konce
-    for (const side of [-1, 1]) {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.13, 1.05), white)
-      wing.position.set(side * 3.75, 0.18 + 0.12, -1.4)
-      wing.rotation.z = side * 0.055
-      g.add(wing)
-      const tip = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.8), red)
-      tip.position.set(side * 7.35, 0.18 + side * 0 + 0.32, -1.45)
-      tip.rotation.z = side * 0.055
-      g.add(tip)
-    }
-    // ocasní T-plochy
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.5, 0.9), white)
-    fin.position.set(0, 0.8, 3.2)
-    g.add(fin)
-    const stab = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.09, 0.7), red)
-    stab.position.set(0, 1.5, 3.25)
-    g.add(stab)
-
-    this.model = g
-    scene.add(g)
+    this.model = buildGliderModel(this.spec.look)
+    scene.add(this.model)
 
     // měkký stín na terénu — zásadní pro odhad výšky nad zemí
     const shadowTex = (() => {
@@ -207,8 +253,10 @@ export class Glider {
       const pos = new Float32Array(N * 3)
       const geo = new THREE.BufferGeometry()
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+      // depthWrite: false — i zcela průhledná vlečka jinak zapisovala hloubku
+      // a v ranní mlze po ní zůstávaly tmavé čáry (díry v mlze za kluzákem)
       const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
-        color: 0xffffff, transparent: true, opacity: 0,
+        color: 0xffffff, transparent: true, opacity: 0, depthWrite: false,
       }))
       line.frustumCulled = false
       scene.add(line)
@@ -220,7 +268,7 @@ export class Glider {
     if (!this.trails) return
     const show = this.v > 36 || Math.abs(this.bank) > 0.72
     for (const tr of this.trails) {
-      tr.tip.set(tr.side * 7.35, 0.3, -1.45)
+      tr.tip.set(tr.side * 7.35 * this.spec.look.span, 0.3, -1.45)
       this.model.localToWorld(tr.tip)
       tr.pts.push(tr.tip.clone())
       if (tr.pts.length > 50) tr.pts.shift()

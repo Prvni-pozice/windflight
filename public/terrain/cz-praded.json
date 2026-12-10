@@ -1,0 +1,14 @@
+{
+  "name": "Praděd · Jeseníky",
+  "lon0": 16.954923149244213,
+  "lon1": 17.445076850755786,
+  "lat0": 49.959822381391646,
+  "lat1": 50.24017761860836,
+  "widthM": 35000,
+  "heightM": 31000,
+  "gw": 640,
+  "gh": 576,
+  "hmin": 312,
+  "hmax": 1481,
+  "source": "Terrarium (Mapzen / AWS Open Data), zoom 11, řádky od severu"
+}

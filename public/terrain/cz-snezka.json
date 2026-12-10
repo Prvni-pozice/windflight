@@ -1,0 +1,14 @@
+{
+  "name": "Sněžka · Krkonoše",
+  "lon0": 15.431801068808294,
+  "lon1": 15.928198931191705,
+  "lat0": 50.55982238139165,
+  "lat1": 50.84017761860836,
+  "widthM": 35000,
+  "heightM": 31000,
+  "gw": 640,
+  "gh": 576,
+  "hmin": 345,
+  "hmax": 1571,
+  "source": "Terrarium (Mapzen / AWS Open Data), zoom 11, řádky od severu"
+}

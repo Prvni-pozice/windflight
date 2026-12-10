@@ -1,0 +1,14 @@
+{
+  "name": "Křemešník · Vysočina",
+  "lon0": 15.068188426818937,
+  "lon1": 15.551811573181064,
+  "lat0": 49.30982238139165,
+  "lat1": 49.59017761860836,
+  "widthM": 35000,
+  "heightM": 31000,
+  "gw": 640,
+  "gh": 576,
+  "hmin": 381,
+  "hmax": 776,
+  "source": "Terrarium (Mapzen / AWS Open Data), zoom 11, řádky od severu"
+}
