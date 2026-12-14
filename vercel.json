@@ -1,6 +1,7 @@
 {
   "rewrites": [
     { "source": "/v/:id", "destination": "/api/share?v=:id" },
-    { "source": "/o/:id", "destination": "/api/share?o=:id" }
+    { "source": "/o/:id", "destination": "/api/share?o=:id" },
+    { "source": "/statistiky", "destination": "/api/stat?html=1" }
   ]
 }

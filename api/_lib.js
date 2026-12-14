@@ -5,9 +5,11 @@
 //   obce           { <id>: { n: jméno, f: letů, k: {name, ms} } } — tabulka obcí
 //   ghost:<id>     duch doletěného kola pro výzvu kamarádovi (vyprší)
 //   card:<id>      výsledková karta (JPEG) jako náhled odkazu (vyprší)
-// handleScores / handleGhost / handleShare jsou jediná logika API — volá je
-// Vercel funkce i lokální middleware ve vite.config.js, liší se jen `io`:
-//   io = { secret, get(key) → objekt|null, set(key, objekt, vypršíZaSekund?) }
+//   stat:<datum>   anonymní počítadla dne { událost: počet } (hash, vyprší)
+// handleScores / handleGhost / handleShare / handleStat jsou jediná logika API
+// — volá je Vercel funkce i lokální middleware ve vite.config.js, liší se jen `io`:
+//   io = { secret, get(key) → objekt|null, set(key, objekt, vypršíZaSekund?),
+//          incr(key, pole), hashes([key…]) → [{pole: počet}] }
 
 import crypto from 'node:crypto'
 
@@ -49,10 +51,29 @@ export function kvIo(url, token) {
         method: 'POST', headers: auth, body: JSON.stringify(obj),
       })
     },
+    // počítadla (statistiky): atomické přičtení v hashi, klíč sám vyprší
+    async incr(key, field) {
+      const name = `${KEY}:${key}`
+      await fetch(`${url}/pipeline`, {
+        method: 'POST', headers: auth,
+        body: JSON.stringify([['HINCRBY', name, field, 1], ['EXPIRE', name, STAT_TTL_S]]),
+      })
+    },
+    async hashes(keys) {
+      const res = await (await fetch(`${url}/pipeline`, {
+        method: 'POST', headers: auth, body: JSON.stringify(keys.map(key => ['HGETALL', `${KEY}:${key}`])),
+      })).json()
+      return keys.map((_, i) => {
+        const flat = (res[i] && res[i].result) || [], out = {}
+        for (let j = 0; j + 1 < flat.length; j += 2) out[flat[j]] = +flat[j + 1] || 0
+        return out
+      })
+    },
   }
 }
 
 export const GHOST_TTL_S = 60 * 86400
+export const STAT_TTL_S = 400 * 86400
 
 // ── podepsaný session token (anti-cheat) ──────────────────────────
 // Klíč je server-only env. Token nese čas vydání; při ukládání ověříme,
@@ -358,6 +379,52 @@ export async function handleShare({ query = {} }, io, origin) {
 }
 
 /** Načte JSON body (Vercel req.body bývá už objekt, ale pojistíme se). */
+// ── statistiky: anonymní počítadla po dnech ───────────────────────
+// Jen pevný seznam událostí (nic od hráče se neukládá jako text). Čísla
+// říkají, kolik lidí přišlo, vzlétlo, doletělo a sdílelo — a jak hra běží.
+export const STAT_EVENTS = [
+  'visit', 'new', 'visit_touch', 'visit_desktop', 'map_obec', 'map_cz', 'map_alps',
+  'first_start', 'start_sprint', 'start_daily', 'start_race', 'start_free',
+  'gate1', 'first_finish', 'finish', 'crash', 'land', 'share', 'invite', 'retry',
+  'quality_down', 'fps_lt20', 'fps_20_30', 'fps_30_45', 'fps_45plus',
+]
+const STAT_COLS = [
+  ['visit', 'návštěvy'], ['new', 'noví'], ['visit_touch', 'mobil'], ['map_obec', 'nad obcí'],
+  ['first_start', 'první vzlet'], ['starts', 'vzlety'], ['gate1', '1. brána'], ['finish', 'cíl'],
+  ['crash', 'náraz'], ['land', 'do pole'], ['share', 'sdílení'], ['invite', 'pozvánky'],
+  ['quality_down', 'kvalita ↓'], ['fps_lt20', '<20 fps'], ['fps_20_30', '20–30'], ['fps_30_45', '30–45'], ['fps_45plus', '45+'],
+]
+
+export async function handleStat({ method, query = {}, body }, io) {
+  if (method === 'POST') {
+    const ev = body && typeof body.ev === 'string' ? body.ev : ''
+    if (!STAT_EVENTS.includes(ev)) return { status: 400, body: { error: 'Neznámá událost.' } }
+    await io.incr(`stat:${todayPrague()}`, ev)
+    return { status: 200, body: { ok: true } }
+  }
+  const n = Math.max(1, Math.min(90, parseInt(query.days, 10) || 14))
+  const dates = []
+  let d = todayPrague()
+  for (let i = 0; i < n; i++) { dates.push(d); d = prevDay(d) }
+  const rows = (await io.hashes(dates.map(x => `stat:${x}`))).map((c, i) => {
+    const starts = (c.start_sprint || 0) + (c.start_daily || 0) + (c.start_race || 0) + (c.start_free || 0)
+    return { date: dates[i], ...c, starts }
+  })
+  if (!query.html) return { status: 200, body: { days: rows } }
+  const cell = v => `<td>${v ? Number(v) : '·'}</td>`
+  const html = `<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Windflight — statistiky</title>
+<style>body{font:14px system-ui,sans-serif;margin:20px;color:#1c2733}table{border-collapse:collapse}
+td,th{padding:5px 9px;border-bottom:1px solid #d9e0e6;text-align:right;white-space:nowrap}
+th{font-size:12px;color:#5a6875}td:first-child,th:first-child{text-align:left}.w{overflow-x:auto}</style></head><body>
+<h1 style="font-size:18px">Windflight — posledních ${n} dní</h1>
+<p>Anonymní počítadla událostí (bez cookies a bez údajů o lidech). Dny podle pražského času.</p>
+<div class="w"><table><tr><th>den</th>${STAT_COLS.map(c => `<th>${c[1]}</th>`).join('')}</tr>
+${rows.map(r => `<tr><td>${esc(r.date)}</td>${STAT_COLS.map(c => cell(r[c[0]])).join('')}</tr>`).join('\n')}
+</table></div></body></html>`
+  return { status: 200, html }
+}
+
 export function readBody(req) {
   if (req.body && typeof req.body === 'object') return req.body
   try { return JSON.parse(req.body || '{}') } catch { return {} }

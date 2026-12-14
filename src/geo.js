@@ -90,3 +90,42 @@ export const IMAGERY = {
   },
 }
 export const ORTHO_URL = IMAGERY.cuzk.url
+
+// ── světové metry mapy ↔ Web Mercator ────────────────────────────────
+const R_MERC = 6378137
+
+/**
+ * Převod mezi metry herní mapy a globálními pixely Web Mercatoru v zoomu z.
+ * Mapa je malá, takže lineárně — stejně je na terén natažený i letecký
+ * snímek. Všechno, co má na snímek sedět (budovy, voda, jemný reliéf),
+ * se proto umisťuje tímhle převodem, ne přes zeměpisnou šířku.
+ * @param meta { lon0, lon1, lat0, lat1, widthM, heightM }
+ */
+export function mercFrame(meta, z) {
+  const px0 = lonToPx(meta.lon0, z), py0 = latToPx(meta.lat1, z)
+  const mx = meta.widthM / (lonToPx(meta.lon1, z) - px0)
+  const mz = meta.heightM / (latToPx(meta.lat0, z) - py0)
+  const span = 256 * 2 ** z
+  return {
+    z, px0, py0, mx, mz,
+    toPx: (x, zz) => [px0 + x / mx, py0 + zz / mz],
+    toWorld: (px, py) => [(px - px0) * mx, (py - py0) * mz],
+    /** světové metry → metry EPSG:3857 (pro služby, které chtějí bbox) */
+    toMerc: (x, zz) => [
+      (px0 + x / mx) / span * 2 * Math.PI * R_MERC - Math.PI * R_MERC,
+      Math.PI * R_MERC - (py0 + zz / mz) / span * 2 * Math.PI * R_MERC,
+    ],
+  }
+}
+
+// ── zdroje pro detail kolem kluzáku ──────────────────────────────────
+/** Vektorové dlaždice OpenStreetMap (OpenFreeMap, schéma OpenMapTiles) — budovy a voda. */
+export const OSM_TILEJSON = 'https://tiles.openfreemap.org/planet'
+export const OSM_NOTE = '© OpenStreetMap, OpenFreeMap'
+
+/** Výškopis ČR 2 m (DMR 5G © ČÚZK, otevřená data) — výřez jako LERC, bbox v EPSG:3857. */
+export const DMR5G_URL = (x0, y0, x1, y1, n) =>
+  'https://ags.cuzk.gov.cz/arcgis2/rest/services/dmr5g/ImageServer/exportImage' +
+  `?bbox=${x0.toFixed(2)},${y0.toFixed(2)},${x1.toFixed(2)},${y1.toFixed(2)}&bboxSR=3857&imageSR=3857` +
+  `&size=${n},${n}&interpolation=RSP_BilinearInterpolation&format=lerc&pixelType=F32` +
+  '&compressionTolerance=0.1&f=image'

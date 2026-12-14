@@ -15,6 +15,7 @@ const ALPS = {
   // povrch: zapečený satelitní snímek celé mapy + ostré výřezy IGN za letu
   // (francouzská strana; jinde zůstane satelit)
   imagery: { base: 's2', patch: 'ign', gain: 1.55, sat: 1.25, lift: 0.7 },
+  fine: { source: 'terrarium', size: 6144 }, // jemný reliéf kolem kluzáku (fine-terrain.js)
 }
 // Česko: nížiny i hory do 1600 m. Termika se bere i z roviny (plachtí se
 // tu hlavně v termice nad poli), les jen tam, kde ho ukazuje letecký snímek.
@@ -27,6 +28,7 @@ const CZ = {
   fogTop: null, // dopočítá se z nejnižšího místa mapy
   // povrch: Ortofoto ČR — základ celé mapy (předvolby zapečené) + ostré výřezy za letu
   imagery: { base: 'cuzk', patch: 'cuzk', gain: 1.6, sat: 1.45, lift: 0.85 },
+  fine: { source: 'dmr5g', size: 4096 },
 }
 
 export const CHAMONIX = {

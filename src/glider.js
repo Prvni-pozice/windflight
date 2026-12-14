@@ -220,7 +220,7 @@ export class Glider {
     // Dotyk se zemí. Plachtař, který nedoletí, sedá do pole — to není
     // havárie, to je sport. Za přistání se počítá měkké dosednutí
     // v rozumné rychlosti, s křídly skoro rovně a na rovné ploše.
-    const ground = terrain.heightAt(this.pos.x, this.pos.z)
+    const ground = terrain.surfaceAt ? terrain.surfaceAt(this.pos.x, this.pos.z) : terrain.heightAt(this.pos.x, this.pos.z)
     if (this.pos.y < ground + 1.2) {
       this.pos.y = ground + 1.2
       const vz = wAir + zoom / Math.max(dt, 1e-3) // skutečná svislá rychlost (i z potlačení)
@@ -315,7 +315,7 @@ export class Glider {
 
   /** Stín: na terén pod kluzákem, slábne a roste s výškou. */
   updateShadow(terrain) {
-    const gy = terrain.heightAt(this.pos.x, this.pos.z)
+    const gy = terrain.surfaceAt ? terrain.surfaceAt(this.pos.x, this.pos.z) : terrain.heightAt(this.pos.x, this.pos.z)
     const agl = Math.max(0, this.pos.y - gy)
     this.shadow.position.set(this.pos.x, gy + 1.5, this.pos.z)
     const k = Math.max(0.25, 1 - agl / 900)

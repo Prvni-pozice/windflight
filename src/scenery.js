@@ -31,7 +31,7 @@ function glowSprite(rgb) {
 
 export function buildScenery(scene, terrain, sun = { elevDeg: 90 }, region = {}) {
   const TOWNS = region.towns || []
-  if (!TOWNS.length) return
+  if (!TOWNS.length) return null
   const rng = mulberry32(777)
   let total = 0
   for (const t of TOWNS) total += t[2]
@@ -82,8 +82,10 @@ export function buildScenery(scene, terrain, sun = { elevDeg: 90 }, region = {})
   roofs.count = i
   houses.instanceMatrix.needsUpdate = true
   roofs.instanceMatrix.needsUpdate = true
-  scene.add(houses)
-  scene.add(roofs)
+  // náhradní domky: kreslí se jen tam, kde nejsou skutečné budovy z mapy
+  const fake = new THREE.Group()
+  fake.add(houses, roofs)
+  scene.add(fake)
 
   // světla oken: bod na každý osvětlený dům. Barva je záměrně NAD jedničkou —
   // teprve tím přeteče přes práh záře (1,02 v postfx) a rozsvícené údolí
@@ -101,7 +103,7 @@ export function buildScenery(scene, terrain, sun = { elevDeg: 90 }, region = {})
   }
 
   // letiště (u cíle) — světlý pás v ose údolí
-  if (!region.runway) return
+  if (!region.runway) return fake
   const strip = terrain.fromLatLon(region.runway.lat, region.runway.lon)
   const stripH = terrain.heightAt(strip.x, strip.z)
   const runway = new THREE.Mesh(
@@ -112,5 +114,6 @@ export function buildScenery(scene, terrain, sun = { elevDeg: 90 }, region = {})
   runway.rotation.z = region.runway.rot // podél údolí
   runway.position.set(strip.x, stripH + 1, strip.z)
   scene.add(runway)
+  return fake
   // cirry se přestěhovaly do atmosphere.js — řídí je skutečná vysoká oblačnost
 }

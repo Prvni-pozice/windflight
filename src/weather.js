@@ -84,7 +84,7 @@ export function deriveConditions(w, sunElevDeg, cloud = { base0: 2900, min: 2600
 }
 
 /** Poloha slunce pro daný čas a místo (přibližný solární výpočet).
- *  Pro ladění grafiky lze čas přebít v URL: `?cas=8:00` (UTC). */
+ *  Pro ladění grafiky lze čas přebít v URL: `?cas=8:00` (UTC) a `?den=6-21`. */
 export function sunPosition(LAT, LON, date = new Date()) {
   const rad = Math.PI / 180
   if (typeof location !== 'undefined') {
@@ -93,6 +93,13 @@ export function sunPosition(LAT, LON, date = new Date()) {
       const [hh, mm] = q.split(':').map(Number)
       date = new Date(date)
       date.setUTCHours(hh, mm, 0, 0)
+    }
+    // …a den v roce: `?den=6-21` (letní slunce uprostřed zimy)
+    const d = new URLSearchParams(location.search).get('den')
+    if (d && /^\d{1,2}-\d{1,2}$/.test(d)) {
+      const [mo, dd] = d.split('-').map(Number)
+      date = new Date(date)
+      date.setUTCMonth(mo - 1, dd)
     }
   }
   const days = (date - new Date(date.getFullYear(), 0, 0)) / 86400000

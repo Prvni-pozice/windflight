@@ -83,6 +83,16 @@ a znovu načíst stránku (`switchRegion` v `src/regions.js`); odkazem jde
   OpenStreetMap (ODbL) — hrady a zámky s heslem na Wikipedii, rozhledny,
   vrcholy nad 450 m, letiště s kódem LK. Vše v `public/data/cz.json`
   (`python3 scripts/bake_places.py`).
+- **Jemný reliéf**: DMR 5G © ČÚZK (lidar, 2 m) z veřejné služby
+  `ags.cuzk.gov.cz/…/dmr5g/ImageServer` — výřez kolem kluzáku jako LERC.
+  DMR 5G je otevřená data (CC BY 4.0, součást ZABAGED – výškopisu); pro
+  samotnou službu to ČÚZK výslovně neuvádí, platí totéž co u ortofota
+  (ověřeno 14. 12. 2026). Mimo Česko dlaždice Terrarium v zoomu 13.
+- **Budovy a voda**: vektorové dlaždice OpenFreeMap (bez klíče a bez
+  limitů, schéma OpenMapTiles), data © přispěvatelé OpenStreetMap (ODbL).
+  Požadované znění „OpenFreeMap © OpenMapTiles Data from OpenStreetMap“ je
+  v menu. Podmínky služby: zdarma, „jak je“, bez záruky — když vypadne,
+  hra běží dál bez domů.
 - Pásma termiky, lesa, základny mraků a zdroje snímků jsou data oblasti
   (`ALPS` / `CZ` v `src/regions.js`); v Česku stoupá i z roviny.
 - Google Maps a Mapy.cz jsme zavrhli: Google 3D dlaždice jsou placené a
@@ -113,6 +123,52 @@ Cíl: aby krajina vypadala jako v leteckém simulátoru, ne jako malovaná mapa.
   s hladinou „nejnižší bod + 260 m“ zatopila celou nížinu kvůli jedné
   jámě lomu → bere se desetina nejnižšího terénu (`heightPercentile`);
   (3) CSS pravidlo pro nízký displej musí být až za základními.
+
+## Detail kolem kluzáku (14. 12. 2026)
+Všechno, co se drží kolem letadla a dotahuje se za letu. Na snímek to musí
+sedět, proto se umisťuje přes `mercFrame` (`src/geo.js`) — stejným převodem,
+jakým je na terén natažená fotka — ne přes zeměpisnou šířku.
+- **Jemný reliéf** (`src/fine-terrain.js`): výřez 4 km s krokem 8 m
+  (Česko, DMR 5G) / 6 km s krokem 12 m (Mont Blanc, Terrarium). Hrubá síť
+  se pod ním nekreslí (`uFineRect`), k okraji a tam, kde data chybí (za
+  hranicí), se jemné výšky plynule vracejí k hrubým. Jeden dotaz ~200 kB,
+  nový zhruba po kilometru letu.
+- **`Terrain.surfaceAt`** = povrch, který je vidět (jemný, je-li načtený):
+  na něm se přistává a naráží, stojí stromy, domy a popisky. **`heightAt`**
+  zůstává hrubá síť — termika, svahové proudění, tratě a AI pilot s ní
+  počítají stejně pro každého, ať má jakoukoli kvalitu.
+- **Budovy** (`src/buildings.js`, `src/osm-tiles.js`): půdorysy a výšky
+  z OpenStreetMap v dlaždicích 1,6 km (3×3 střední / 4×4 vysoká kvalita).
+  Střechu kreslí letecký snímek promítnutý shora, zdi mají omítku a řady
+  oken; za soumraku se v nich svítí (`uDusk`). Kde mapa výšku nezná, dům má
+  5,5–8,5 m. Po výměně reliéfu se domy i stromy přesadí (`reseat`).
+  Náhradní domky u Chamonix (`scenery.js`) zůstaly jen pro nízkou kvalitu.
+- **Voda** (`src/water-mask.js`): vodní plochy z téže mapy jako maska;
+  shader hladinu srovná, přimíchá odraz oblohy (Fresnel) a nechá na ní
+  třpytit slunce s vlnkami.
+- **Opar podle výšky** (`src/haze.js`): přepisuje sdílený kus shaderu
+  mlhy — hustota klesá s výškou, takže údolí jsou zastřená a hřebeny ostré.
+- **Mraky**: plochá základna, drobné chuchvalce po obvodu, světlo od slunce.
+- **Zvuk** (`src/vario.js`): k variu a hukotu větru přibyl svist kolem
+  kabiny (stoupá s rychlostí), naviják (motor + cvaknutí háku) a dosednutí.
+- **Kvalita**: nízká nic z toho, střední menší okruh. Při „automaticky“
+  hra sama sleze o stupeň, když ani v nejnižším rozlišení 8 s nedrží
+  27 snímků, a zapamatuje si to (`autoQ` v nastavení).
+- Ladění: `?cas=11:00` (UTC) a `?den=6-21` přebijí čas a den pro slunce.
+- NEOVĚŘENO na skutečné grafické kartě ani telefonu — jen v softwarovém
+  vykreslování. Centrum Prahy má ve 4×4 dlaždicích ~34 000 domů
+  (přes milion trojúhelníků a několik MB dlaždic); jestli to telefony
+  utáhnou, ukážou počítadla plynulosti ve statistikách.
+
+## Statistiky (14. 12. 2026)
+Anonymní počítadla bez cookies: `src/stats.js` pošle název události,
+`/api/stat` (`handleStat` v `api/_lib.js`) přičte jedničku k dnešnímu dni.
+Jen pevný seznam událostí (`STAT_EVENTS`): návštěva, nový hráč, mobil,
+první vzlet, vzlety po tratích, první brána, cíl, náraz, přistání do pole,
+sdílení, pozvánka, snížení kvality a plynulost po 30 s letu ve čtyřech
+koších. Přehled: **`/statistiky`** (tabulka), `/api/stat?days=30` (JSON).
+Ukládá se do Upstash (hash `stat:<datum>`, vyprší za 400 dní) — bez
+připojeného úložiště se nepočítá nic.
 
 ## Čtení vzduchu (jádro hry)
 - **Termika**: sloupce částic + kroužící ptáci + kumulus nad vrcholem stoupáku;
@@ -252,7 +308,9 @@ soulad vstup ↔ fyzika ↔ kresba modelu (`tests/pitch-consistency.test.mjs`),
 generátor tratí nad skutečným terénem všech map (`tests/tasks.test.mjs`)
 postup pilota, duch a API (`tests/progress.test.mjs`) a svět kolem letu —
 hledání obcí, sněhová čára, přistání do pole, poláry kluzáků
-(`tests/world.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
+(`tests/world.test.mjs`) a detail kolem kluzáku — míchání jemného reliéfu
+s hrubou sítí, rozklad budov z dlaždic, převod na Mercator, počítadla
+(`tests/detail.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
 
 `npm run test:fly` — **doletitelnost**: jednoduchý AI pilot letí každou trať
 každé oblasti nad reálným kódem hry (terén + pole termik + fyzika + brány),
@@ -267,5 +325,6 @@ napojený na GitHub `Prvni-pozice/windflight`, push do `master` = deploy.
 Ovládání náklonem funguje jen tady (DeviceOrientation vyžaduje HTTPS),
 na lokálním dev serveru na portu 5185 naskočí knipl prstem.
 
-Žebříček potřebuje Storage → Upstash Redis (env `KV_REST_API_URL/TOKEN`) —
-lze sdílet stejnou DB jako ostatní hry (vlastní klíč `windflight-store`).
+Žebříček i statistiky potřebují Storage → Upstash Redis (env
+`KV_REST_API_URL/TOKEN`) — lze sdílet stejnou DB jako ostatní hry (vlastní
+klíč `windflight-store`). Do té doby `/api/*` vrací 501.

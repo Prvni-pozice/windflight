@@ -140,11 +140,15 @@ export class UI {
     for (const src of srcs) add(src.note, src.link)
     add(this.region.source === 'online' ? 'výšky Mapzen / AWS Terrain Tiles' : 'terén Copernicus DEM, pokrytí ESA WorldCover')
     if (this.region.source === 'online') {
+      add('jemný reliéf DMR 5G © ČÚZK', IMAGERY.cuzk.link)
       add('obce GeoNames', 'https://www.geonames.org/')
-      add('místa © přispěvatelé OpenStreetMap', 'https://www.openstreetmap.org/copyright')
     }
+    // budovy a voda: OpenFreeMap žádá právě tohle znění (jiný klient než jejich mapa)
+    add('OpenFreeMap', 'https://openfreemap.org/')
+    add('© OpenMapTiles', 'https://www.openmaptiles.org/')
+    add('data © přispěvatelé OpenStreetMap', 'https://www.openstreetmap.org/copyright')
     add('počasí Open-Meteo', 'https://open-meteo.com/')
-    $('attrib').textContent = srcs.map(x => x.note.replace(/ \(.*\)$/, '')).join(' · ')
+    $('attrib').textContent = srcs.map(x => x.note.replace(/ \(.*\)$/, '')).concat('© OpenStreetMap').join(' · ')
   }
 
   // ── menu: obec / mapa, kluzák, tratě ───────────────────────────────

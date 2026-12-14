@@ -103,7 +103,7 @@ export class SnowSpray {
 
     // 2) sype se jen při rychlém průletu těsně nad sněhem
     const g = glider
-    const ground = terrain.heightAt(g.pos.x, g.pos.z)
+    const ground = terrain.surfaceAt(g.pos.x, g.pos.z)
     const agl = g.pos.y - ground
     const active = !g.crashed && agl < AGL_TRIGGER && agl > -5 && g.v > 22 &&
       this._onSnow(terrain, g.pos.x, g.pos.z, ground)

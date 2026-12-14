@@ -70,6 +70,21 @@ export class Forest {
     return out
   }
 
+  /** Jemný reliéf se vyměnil → stromy posadit na nový povrch. */
+  reseat() {
+    this._lastCell = null // blízká vrstva se přeskládá při příštím update
+    const far = this.far, L = far && far.userData.inst
+    if (!L) return
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), sc = new THREE.Vector3()
+    for (let i = 0; i < far.count; i++) {
+      const x = L[i * 4], z = L[i * 4 + 1], s = L[i * 4 + 2]
+      q.setFromAxisAngle(up, L[i * 4 + 3])
+      m.compose(_v.set(x, this.terrain.surfaceAt(x, z) - 1, z), q, sc.set(s, s, s))
+      far.setMatrixAt(i, m)
+    }
+    far.instanceMatrix.needsUpdate = true
+  }
+
   update(camX, camZ) {
     const ccx = Math.floor(camX / this.CELL), ccz = Math.floor(camZ / this.CELL)
     if (this._lastCell && ccx === this._lastCell[0] && ccz === this._lastCell[1]) return
@@ -96,10 +111,13 @@ export class Forest {
           const klass = t.coverAt(x, z)
           if (klass && klass !== 10 && klass !== 20) continue
           if (!klass && this.fp.coverOnly) continue // bez dat o lese radši nic
-          const h = t.heightAt(x, z)
-          if (h < this.fp.hMin || h > this.fp.hMax) continue
+          // kde les roste, rozhoduje hrubá síť (ať se nemění s kvalitou),
+          // strom ale stojí na povrchu, který je vidět
+          const hc = t.heightAt(x, z)
+          if (hc < this.fp.hMin || hc > this.fp.hMax) continue
           const { slope } = t.slopeAspect(x, z)
           if (slope > 0.55) continue
+          const h = t.surfaceAt(x, z)
           if (!klass) { // bez dat aspoň starý odhad, ať mapa nezůstane holá
             const density = h > 1800 ? (2000 - h) / 200 : 1
             if (rr > density) continue
@@ -186,6 +204,7 @@ function buildFarLayer(scene, terrain, towns, COUNT, fp, forest) {
   const q = new THREE.Quaternion()
   const up = new THREE.Vector3(0, 1, 0)
   const sc = new THREE.Vector3()
+  const inst = new Float32Array(COUNT * 4) // x, z, měřítko, natočení — pro reseat()
   let i = 0
   let guard = 0
   while (i < COUNT && guard++ < COUNT * 12) {
@@ -204,7 +223,9 @@ function buildFarLayer(scene, terrain, towns, COUNT, fp, forest) {
     } else if (klass === 20 && rng() > 0.35) continue
     if (towns.some(t => Math.hypot(t.x - x, t.z - z) < t.r)) continue
     const s = 1.2 + rng() * 0.9 // větší — čitelné i z dálky
-    q.setFromAxisAngle(up, rng() * Math.PI)
+    const rot = rng() * Math.PI
+    q.setFromAxisAngle(up, rot)
+    inst.set([x, z, s, rot], i * 4)
     sc.set(s, s, s)
     m.compose(new THREE.Vector3(x, h - 1, z), q, sc)
     mesh.setMatrixAt(i, m)
@@ -215,6 +236,7 @@ function buildFarLayer(scene, terrain, towns, COUNT, fp, forest) {
   mesh.instanceMatrix.needsUpdate = true
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
   mesh.frustumCulled = false
+  mesh.userData.inst = inst
   scene.add(mesh)
   return mesh
 }

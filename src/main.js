@@ -25,6 +25,11 @@ import { loadPlaces, placeById, nearestPlace, localPlaces, townUnder } from './p
 import { activeEvent, Snowfall, Bonfires } from './events.js'
 import { loadOnlineTerrain, loadOnlineFar, loadPhoto } from './online-terrain.js'
 import { PhotoPatch } from './photo-patch.js'
+import { FineTerrain } from './fine-terrain.js'
+import { Buildings } from './buildings.js'
+import { WaterMask } from './water-mask.js'
+import { installHaze } from './haze.js'
+import { track, trackVisit, once, fpsBucket } from './stats.js'
 import { IMAGERY } from './geo.js'
 import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
 import {
@@ -35,6 +40,7 @@ import { buildCard, shareChallenge } from './share.js'
 import { formatTime, formatDelta } from './ui.js'
 
 const TASK_TYPES = ['sprint', 'daily', 'race']
+const LEVELS = ['low', 'med', 'high']
 
 class Game {
   /** @param challenge výzva od kamaráda (z /api/ghost) nebo null */
@@ -275,6 +281,8 @@ class Game {
     // vypadaly jako kulisa nalepená na blízké. Exponenciální mlha odpovídá
     // tomu, jak světlo v atmosféře ubývá doopravdy.
     this.scene.fog = new THREE.FogExp2(fogCol, 0.000026 * (1 + cc * 0.5))
+    // opar houstne směrem dolů: údolí zastřená, hřebeny ostré (haze.js)
+    installHaze(this.terrain.heightPercentile(0.1))
 
     this._fogDensity0 = this.scene.fog.density
     // Horizont: skutečné Alpy do ~120 km (FarTerrain). Když se data
@@ -282,7 +290,7 @@ class Game {
     // do prázdna.
     this.terrain.addTo(this.scene, { withSkirt: !this.far })
     if (this.far) this.far.addTo(this.scene)
-    buildScenery(this.scene, this.terrain, this.sun, region)
+    this.fakeHouses = buildScenery(this.scene, this.terrain, this.sun, region)
     // les staví až _applyQuality() — jeho hustota závisí na nastavení
     this.tasks = buildTasks(region, this.terrain, this.today)
     // výzva na denní úkol nese trať dne, kdy ji kamarád letěl
@@ -341,6 +349,20 @@ class Game {
       this.patchB = new PhotoPatch(this.terrain, patchSrc.url, 17, { tex: u.uPatchB, rect: u.uPatchBRect, on: u.uPatchBOn })
     }
 
+    // Detail kolem kluzáku: jemný reliéf, skutečné domy a vodní hladiny.
+    // Co z toho se zapne, řídí _applyQuality.
+    const tu = this.terrain.u
+    this.fine = new FineTerrain(this.scene, this.terrain, {
+      source: region.fine.source, onSwap: () => this._onRelief(),
+    })
+    this.terrain.fine = this.fine
+    this.buildings = new Buildings(this.scene, this.terrain)
+    this.water = new WaterMask(this.terrain, { tex: tu.uWater, rect: tu.uWaterRect, on: tu.uWaterOn })
+    // za soumraku se v oknech rozsvítí; hladina odráží dnešní oblohu
+    tu.uDusk.value = Math.max(0, Math.min(1, (7 - this.sun.elevDeg) / 11))
+    tu.uSky.value.setRGB(0.26, 0.40, 0.60).lerp(new THREE.Color(0.50, 0.53, 0.57), cc)
+      .lerp(new THREE.Color(0.75, 0.50, 0.32), golden * 0.5)
+
     // kolem čeho krouží kamera v menu: masiv Mont Blancu / domovský bod oblasti
     if (region.menuLook) {
       const mb = this.terrain.fromLatLon(region.menuLook.lat, region.menuLook.lon)
@@ -377,6 +399,9 @@ class Game {
     if (this._inSm) { this._inSm.pitch = 0; this._inSm.roll = 0 }
     this.runMode = runMode === 'free' ? 'free' : 'race'
     this.scoring = this.runMode === 'race'
+    this.vario.winch(null, true)
+    track('start_' + (this.runMode === 'free' ? 'free' : this.task.type))
+    if (once('start')) track('first_start')
     this._spawn()
     this.gates.group.visible = this.runMode === 'race'
     this.state = 'flying'
@@ -440,7 +465,7 @@ class Game {
     L.s += Math.sqrt(Math.max(1, v * v - climb * climb)) * dt
     const x = L.x + Math.sin(L.hd) * L.s, z = L.z - Math.cos(L.hd) * L.s
     // nad zvlněným terénem drž výšku od vyššího z obou bodů, ať lano „nezaryje“
-    const ground = Math.max(this.terrain.heightAt(x, z), this.terrain.heightAt(L.x, L.z))
+    const ground = Math.max(this.terrain.surfaceAt(x, z), this.terrain.surfaceAt(L.x, L.z))
     g.pos.set(x, ground + 1.3 + h, z)
     g.heading = L.hd
     g.bank = 0
@@ -448,11 +473,12 @@ class Game {
     g.vario = climb
     g.theta = -Math.min(0.62, climb / Math.max(8, v)) // nos vzhůru podle strmosti
     g.syncModel()
+    this.vario.winch(L.t / T)
     if (L.t >= T) {
       this.launch = null
       g.v = g.spec.vTrim + 2
       g.theta = 0
-      this.vario.blip({ freq: 520, dur: 0.18, vol: 0.12, to: 260 })
+      this.vario.winch(null)
       this.ui.toast('🪝 Lano vypnuto — jsi v tom sám, najdi stoupák 🌀', 3200)
     }
   }
@@ -463,7 +489,7 @@ class Game {
     this.local = localPlaces(d, this.terrain)
     this.sets = d.sets
     this.markTotal = d.marks.length
-    for (const m of this.local.marks) m.y = this.terrain.heightAt(m.x, m.z) + 70
+    for (const m of this.local.marks) m.y = this.terrain.surfaceAt(m.x, m.z) + 70
     this._near = []
   }
 
@@ -515,6 +541,7 @@ class Game {
       ? `${location.origin}/o/${r.place.id}?n=${encodeURIComponent(r.place.name)}`
       : `${location.origin}/?mapa=${r.id}`
     const how = await shareChallenge({ url, text: `Proleť se větroněm ${r.title} — kdo bude nejrychlejší? 🪂` })
+    track('invite')
     if (how === 'copied') this.ui.toast('🔗 Odkaz je ve schránce — pošli ho sousedům', 3000)
     if (how === 'manual') this.ui.toast(url, 6000)
   }
@@ -522,6 +549,7 @@ class Game {
   _toMenu() {
     this.state = 'menu'
     this.launch = null
+    this.vario.winch(null, true)
     this.ui.setOver('')
     this.paused = false
     this._resumeT = 0
@@ -539,7 +567,7 @@ class Game {
    */
   _updateProx(dt) {
     const p = this.prox, g = this.glider
-    const agl = g.pos.y - this.terrain.heightAt(g.pos.x, g.pos.z)
+    const agl = g.pos.y - this.terrain.surfaceAt(g.pos.x, g.pos.z)
     if (agl < 100) {
       p.lowT += dt
       p.highT = 0
@@ -633,10 +661,41 @@ class Game {
     }
   }
 
-  /** 'auto' → podle zařízení; jinak co si hráč vybral. */
+  /** Jemný reliéf se pod kluzákem vyměnil → stromy a domy posadit na nový povrch. */
+  _onRelief() {
+    if (this.forest) this.forest.reseat()
+    this.buildings.reseat()
+    if (this.local) for (const m of this.local.marks) m.y = this.terrain.surfaceAt(m.x, m.z) + 70
+  }
+
+  /** 'auto' → podle zařízení (a podle toho, jak na něm hra běžela); jinak co si hráč vybral. */
   _quality() {
     const q = settings.get('quality')
-    return (q === 'low' || q === 'med' || q === 'high') ? q : (this.isTouch ? 'med' : 'high')
+    if (q === 'low' || q === 'med' || q === 'high') return q
+    const base = this.isTouch ? 'med' : 'high'
+    const cap = settings.get('autoQ') // strop, na který hra sama slezla kvůli plynulosti
+    return LEVELS.indexOf(cap) >= 0 && LEVELS.indexOf(cap) < LEVELS.indexOf(base) ? cap : base
+  }
+
+  /**
+   * Automatická kvalita: když ani nejnižší rozlišení nedrží plynulost, slézt
+   * o stupeň níž (vysoká → střední → nízká) a zapamatovat si to pro příště.
+   * Jen když si hráč kvalitu nevybral sám. Volá se každé 2 s z _tick.
+   */
+  _autoQuality() {
+    const manual = ['low', 'med', 'high'].includes(settings.get('quality'))
+    const q = this._quality()
+    if (manual || q === 'low' || this.state !== 'flying' || this.paused || document.hidden) { this._slowN = 0; return }
+    // „pomalu“ = pod 27 snímků, i když už se kreslí v nejnižším rozlišení
+    this._slowN = (this._fps < 27 && this._pr <= 1) ? (this._slowN || 0) + 1 : 0
+    if (this._slowN < 4) return // 8 vteřin v kuse, ne jedno zaškobrtnutí při načítání
+    this._slowN = 0
+    const next = LEVELS[LEVELS.indexOf(q) - 1]
+    settings.set('autoQ', next)
+    this._applyQuality()
+    this._fps = 40 // nové měření od čistého stolu
+    track('quality_down')
+    this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${next === 'med' ? 'střední' : 'nízkou'} (změníš v ⚙)`, 4200)
   }
 
   /** Přestavět les, dohlednost a rozlišení podle kvality (platí hned). */
@@ -653,6 +712,12 @@ class Game {
     // na střední jen hrubší, na vysoké oba
     if (this.patchA) this.patchA.setEnabled(q !== 'low')
     if (this.patchB) this.patchB.setEnabled(q === 'high')
+    // jemný reliéf, domy a voda kolem kluzáku: nízká nic, střední menší okruh
+    const fs = this.region.fine.size
+    this.fine.setLevel({ low: 0, med: 384, high: 512 }[q], q === 'med' ? Math.round(fs * 0.8) : fs)
+    this.buildings.setLevel({ low: 0, med: 3, high: 4 }[q], q === 'med' ? 60 : 25)
+    this.water.setLevel({ low: 0, med: 3, high: 4 }[q])
+    if (this.fakeHouses) this.fakeHouses.visible = q === 'low' // jinak stojí skutečné domy z mapy
     this.forest.update(this.camera.position.x, this.camera.position.z)
 
     // obrazové efekty stojí několik celoobrazovkových průchodů — jen "vysoká"
@@ -716,6 +781,8 @@ class Game {
 
   _finish() {
     this.state = 'done'
+    track('finish')
+    if (once('finish')) track('first_finish')
     this.vario.silence() // fanfáru brány to neutne, jede po vlastních uzlech
     // čas v okamžiku průletu cílem — runMs tenhle krok ještě o snímek poskočí
     const task = this.task, ms = this.finalMs = this.runMs
@@ -745,6 +812,8 @@ class Game {
 
   _crash() {
     this.state = 'crashed'
+    track('crash')
+    this.vario.winch(null, true)
     this.vario.crashSound()
     this.vario.silence()
     this.ghost.hide()
@@ -774,10 +843,11 @@ class Game {
    */
   _land() {
     this.state = 'crashed' // stejné ovládání jako po nárazu (R = znovu), jiná zpráva
+    track('land')
     this.launch = null
     this.vario.silence()
     this.ghost.hide()
-    this.vario.blip({ freq: 420, dur: 0.25, vol: 0.1, to: 300 })
+    this.vario.touchdown()
     const free = this.runMode === 'free'
     const p = this.glider.pos
     // bezpečné přistání rozehrané body za odvahu připíše (náraz je maže)
@@ -820,6 +890,7 @@ class Game {
       const text = `Zaletěl jsem ${this.task.label} ${this.region.title} za ${formatTime(this.finalMs)}. ` +
         'Dáš to rychleji? 🪂'
       const how = await shareChallenge({ url, text, card: this._card })
+      track('share')
       if (how === 'copied') this.ui.toast('🔗 Odkaz na výzvu je ve schránce — pošli ho kamarádovi', 3200)
       if (how !== 'shared') this.ui.showShareUrl(url)
     } catch (e) {
@@ -863,6 +934,7 @@ class Game {
         this.renderer.setPixelRatio(this._pr)
         if (this.postfx) this.postfx.setSize(innerWidth, innerHeight)
       }
+      this._autoQuality()
     }
 
     // pauza: svět stojí, běží jen kamera a odpočet návratu do hry
@@ -901,6 +973,7 @@ class Game {
         const ref = this.rival && this.rival.splits[this.splits.length - 1]
         this.ui.gatePassed(this.gates.current, this.gates.total, ref ? this.runMs - ref : null)
         this.vario.gateChime(!this.gates.next)
+        if (this.gates.current === 1) track('gate1')
         if (navigator.vibrate) navigator.vibrate(60)
         if (!this.gates.next) { this._finish() }
       }
@@ -923,6 +996,9 @@ class Game {
       } else if (this.glider.stalled <= 0) this._stallBuzz = false
 
       this.runMs += dt * 1000
+      // jak hra na tomhle zařízení běží: jednou, po půl minutě letu
+      this._flownS = (this._flownS || 0) + dt
+      if (this._flownS > 30 && !this._fpsSent) { this._fpsSent = true; track(fpsBucket(this._fps)) }
       this._collectStats(dt)
       if (this.runMode === 'free') { if (!this.launch) this._updateProx(dt) }
       else {
@@ -935,7 +1011,7 @@ class Game {
         ms: this.runMs,
         speedKmh: this.glider.v * 3.6,
         altM: this.glider.pos.y,
-        aglM: this.glider.pos.y - this.terrain.heightAt(this.glider.pos.x, this.glider.pos.z),
+        aglM: this.glider.pos.y - this.terrain.surfaceAt(this.glider.pos.x, this.glider.pos.z),
         vario: this.glider.vario + 0, // m/s
         stalled: this.glider.stalled > 0,
         slow: !this.launch && this.glider.v < sp.vStall + 2.5, // rozjezd na laně není přetažení
@@ -982,12 +1058,19 @@ class Game {
       }
     }
     this.gates.update(this._worldT ?? t)
+    const gp = this.glider.pos
     if (this.patchA) {
-      const gp = this.glider.pos
       this.patchA.update(gp.x, gp.z)
       // nejjemnější výřez má smysl jen nízko — z výšky ho oko nerozliší
       if (gp.y - this.terrain.heightAt(gp.x, gp.z) < 900) this.patchB.update(gp.x, gp.z)
     }
+    // detail se drží kolem kluzáku; v menu kolem místa, na které se dívá kamera
+    const fx = this.state === 'menu' ? this._menuCam.look.x : gp.x
+    const fz = this.state === 'menu' ? this._menuCam.look.z : gp.z
+    this.fine.update(fx, fz)
+    this.buildings.update(fx, fz)
+    this.water.update(fx, fz)
+    this.terrain.u.uTime.value = this._worldT ?? t
     this.glider.updateShadow(this.terrain)
     this.forest.update(this.camera.position.x, this.camera.position.z)
     this._updateCamera(dt)
@@ -1111,7 +1194,7 @@ class Game {
     const vz = -Math.cos(g.heading) * g.v + this.cond.windVec.z
     for (let s = 1; s <= 8; s++) {
       const x = g.pos.x + vx * s, z = g.pos.z + vz * s, y = g.pos.y + g.vario * s
-      if (y < this.terrain.heightAt(x, z) + 30) return s
+      if (y < this.terrain.surfaceAt(x, z) + 30) return s
     }
     return 0
   }
@@ -1239,7 +1322,8 @@ async function boot() {
   }
   loadingEl.textContent = `Načítám: ${region.name}… ⛰`
   const q = settings.get('quality')
-  const lowEnd = q === 'low' || (q !== 'high' && q !== 'med' && matchMedia('(pointer: coarse)').matches)
+  const auto = q !== 'high' && q !== 'med' && q !== 'low'
+  const lowEnd = q === 'low' || (auto && (matchMedia('(pointer: coarse)').matches || settings.get('autoQ') === 'low'))
   const weatherP = loadWeather(region.center.lat, region.center.lon)
 
   const onProgress = text => { loadingEl.textContent = `${region.name} — ${text}` }
@@ -1260,6 +1344,7 @@ async function boot() {
   } catch (e) { console.warn('horizont nenačten:', e) }
   const game = new Game(region, terrain, await weatherP, far, challenge)
   loadingEl.style.display = 'none'
+  trackVisit(game.isTouch, region.custom ? 'obec' : baked ? 'alps' : 'cz')
   // obce a místa pod křídlem — nad Českem; dotáhnou se na pozadí
   if (!baked) loadPlaces().then(d => game.setPlaces(d)).catch(e => console.warn('místa nenačtena:', e))
   return region

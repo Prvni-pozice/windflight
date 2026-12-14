@@ -36,6 +36,17 @@ export class Vario {
       src.connect(this.windFilter)
       this.windFilter.connect(this.windGain)
       this.windGain.connect(this.ctx.destination)
+      // svist kolem kabiny: úzké pásmo, které s rychlostí stoupá — podle něj
+      // pilot pozná rychlost i poslepu (hukot výš je jen „kolik“, tohle je „jak rychle“)
+      this.whistle = this.ctx.createBiquadFilter()
+      this.whistle.type = 'bandpass'
+      this.whistle.Q.value = 5
+      this.whistle.frequency.value = 900
+      this.whistleGain = this.ctx.createGain()
+      this.whistleGain.gain.value = 0
+      src.connect(this.whistle)
+      this.whistle.connect(this.whistleGain)
+      this.whistleGain.connect(this.ctx.destination)
       src.start()
     } catch { this.ctx = null }
   }
@@ -107,12 +118,67 @@ export class Vario {
     this.blip({ freq: 90, dur: 0.5, type: 'sine', vol: 0.2, to: 45 })
   }
 
+  /**
+   * Naviják: motor se rozbíhá a lano drnčí. Volat každý snímek s průběhem
+   * tahu 0–1; `null` = lano vypnuto (cvaknutí háku a ticho; `quiet` bez cvaknutí).
+   */
+  winch(k, quiet = false) {
+    if (!this.ctx) return
+    const t = this.ctx.currentTime
+    if (k == null) {
+      if (!this._winch) return
+      const w = this._winch
+      this._winch = null
+      w.gain.gain.setTargetAtTime(0, t, 0.05)
+      w.oscs.forEach(o => o.stop(t + 0.4))
+      if (quiet) return // let skončil jinak než vypnutím (restart, návrat do menu)
+      // hák pustil lano: kovové cvaknutí a krátké zadunění trupu
+      this.noise({ dur: 0.09, cutoff: 3800, to: 900, vol: 0.2 })
+      this.blip({ freq: 150, dur: 0.22, type: 'triangle', vol: 0.14, to: 70 })
+      return
+    }
+    if (!this._winch) {
+      const gain = this.ctx.createGain()
+      gain.gain.value = 0
+      const lp = this.ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 520
+      // dva lehce rozladěné tóny = hrubý chod motoru, ne čistý bzukot
+      const oscs = [['sawtooth', 1], ['square', 1.51]].map(([type, mul]) => {
+        const o = this.ctx.createOscillator()
+        o.type = type
+        o.frequency.value = 48 * mul
+        o.connect(lp)
+        o.start()
+        return Object.assign(o, { mul })
+      })
+      lp.connect(gain)
+      gain.connect(this.ctx.destination)
+      this._winch = { gain, oscs }
+    }
+    const w = this._winch
+    const rev = 48 + 62 * Math.min(1, k * 4) + 10 * k // rychle do otáček, pak drží
+    w.oscs.forEach(o => o.frequency.setTargetAtTime(rev * o.mul, t, 0.12))
+    w.gain.gain.setTargetAtTime(this.muted ? 0 : 0.055 * Math.min(1, k * 8), t, 0.08)
+  }
+
+  /** Dosednutí do pole: žuchnutí podvozku a drncání po drnech, než se zastavíš. */
+  touchdown() {
+    this.blip({ freq: 82, dur: 0.3, type: 'sine', vol: 0.26, to: 38 })
+    this.noise({ dur: 0.16, cutoff: 1400, to: 300, vol: 0.2 })
+    for (let i = 0; i < 6; i++) {
+      this.blip({ freq: 64 - i * 4, dur: 0.11, type: 'triangle', vol: 0.12 - i * 0.015, to: 40, delay: 0.14 + i * (0.12 + i * 0.02) })
+    }
+  }
+
   /** Okamžité ticho (pauza, konec letu). */
   silence() {
     if (!this.ctx) return
     const t = this.ctx.currentTime
     if (this.gain) this.gain.gain.setTargetAtTime(0, t, 0.02)
     if (this.windGain) this.windGain.gain.setTargetAtTime(0, t, 0.05)
+    if (this.whistleGain) this.whistleGain.gain.setTargetAtTime(0, t, 0.05)
+    if (this._winch) this._winch.gain.gain.setTargetAtTime(0, t, 0.05)
   }
 
   /** Šum větru: v = m/s vzdušné rychlosti, buffet = přetažení. */
@@ -122,12 +188,15 @@ export class Vario {
     const g = Math.min(0.16, Math.max(0, (v - 14) / 46) ** 1.6 * 0.16) + (buffet ? 0.05 * Math.random() : 0)
     this.windGain.gain.setTargetAtTime(g, t, 0.08)
     this.windFilter.frequency.setTargetAtTime(300 + v * 22 + (buffet ? Math.random() * 300 : 0), t, 0.1)
+    const k = Math.max(0, (v - 26) / 40)
+    this.whistleGain.gain.setTargetAtTime(Math.min(0.1, k * k * 0.16), t, 0.12)
+    this.whistle.frequency.setTargetAtTime(700 + v * 34, t, 0.12)
   }
 
   /** @param vario m/s  @param dt s */
   update(vario, dt) {
     if (!this.ctx || this.muted) {
-      if (this.windGain && this.muted) this.windGain.gain.value = 0
+      if (this.windGain && this.muted) { this.windGain.gain.value = 0; this.whistleGain.gain.value = 0 }
       return
     }
     const g = this.gain.gain, f = this.osc.frequency

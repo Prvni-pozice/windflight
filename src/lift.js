@@ -86,7 +86,10 @@ export function cloudMaterial(sunDir, {
         if (fb < (edge - 0.42) * 1.35 * uErode) discard;
 
         float up = n.y * 0.5 + 0.5;                 // 1 = vzhůru, 0 = dolů
-        vec3 col = mix(uBase, uTop, smoothstep(0.15, 0.92, up));
+        // světlo jde shora A od slunce: přivrácený bok svítí, odvrácený
+        // zůstává v modrošedém stínu — teprve tím je z koulí objem
+        float toSun = dot(n, normalize(uSun)) * 0.5 + 0.5;
+        vec3 col = mix(uBase, uTop, smoothstep(0.18, 0.90, up * 0.6 + toSun * 0.4));
         // šum i do barvy: chuchvalce dostanou vlastní světlo a stín, takže
         // mrak vypadá jako objem, ne jako natřená skořápka
         col *= 0.90 + 0.20 * smoothstep(0.30, 0.72, fbm(vW / 21.0));
@@ -396,7 +399,24 @@ export class LiftField {
         g.translate((rng() - 0.5) * 220, 150 + rng() * 190, (rng() - 0.5) * 220)
         parts.push(g)
       }
+      // drobné chuchvalce po obvodu a na temeni rozbijí siluetu „pěti balonků“
+      const puffs = 5 + (rng() * 4 | 0)
+      for (let p = 0; p < puffs; p++) {
+        const a = rng() * Math.PI * 2, d = 90 + rng() * 240
+        const rr = 55 + rng() * 60
+        const g = new THREE.SphereGeometry(rr, 8, 6)
+        g.scale(1 + rng() * 0.4, 0.75 + rng() * 0.35, 1 + rng() * 0.4)
+        g.translate(Math.cos(a) * d, 40 + rng() * 230 * (1 - d / 400), Math.sin(a) * d)
+        parts.push(g)
+      }
       const merged = mergeGeometries(parts)
+      // plochá základna: kumulus sedí na kondenzační hladině jako na skle —
+      // spodky koulí se přimáčknou k jedné rovině
+      const mp = merged.attributes.position
+      for (let v = 0; v < mp.count; v++) {
+        const y = mp.getY(v)
+        if (y < 30) mp.setY(v, 30 + (y - 30) * 0.12)
+      }
       const mesh = new THREE.Mesh(merged, cloudMat)
       cl.add(mesh)
       cl.userData.cycle = rng()

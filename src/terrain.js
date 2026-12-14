@@ -40,7 +40,15 @@ export class Terrain {
       uPatchA: { value: null }, uPatchARect: { value: new THREE.Vector4(0, 0, 1, 1) }, uPatchAOn: { value: 0 },
       uPatchB: { value: null }, uPatchBRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uPatchBOn: { value: 0 },
       uSnowLine: { value: 99999 }, uSnow: { value: 0 },
+      // voda z mapy (water-mask.js): maska ploch kolem kluzáku → hladina a odlesk slunce
+      uWater: { value: null }, uWaterRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uWaterOn: { value: 0 },
+      uSky: { value: new THREE.Color(0.30, 0.42, 0.58) }, uTime: { value: 0 },
+      // jemný reliéf (fine-terrain.js): pod jeho výřezem se hrubá síť nekreslí
+      uFineRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uFineOn: { value: 0 }, uFineInset: { value: 0.02 },
+      uDusk: { value: 0 }, // za soumraku svítí okna budov (buildings.js)
+      uMapSize: { value: new THREE.Vector2(meta.widthM, meta.heightM) },
     }
+    this.fine = null
     this.meta = meta
     this.gw = meta.gw
     this.gh = meta.gh
@@ -84,6 +92,17 @@ export class Terrain {
     const i = z0 * this.gw + x0
     return h[i] * (1 - tx) * (1 - tz) + h[i + 1] * tx * (1 - tz) +
       h[i + this.gw] * (1 - tx) * tz + h[i + this.gw + 1] * tx * tz
+  }
+
+  /**
+   * Výška povrchu, jak ho hráč VIDÍ: kolem kluzáku jemný reliéf (když je
+   * načtený), jinak hrubá síť. Na tom se přistává, stojí stromy a domy.
+   * Termika, svahové proudění a tratě dál počítají s `heightAt` — let má
+   * být stejný pro každého bez ohledu na nastavenou kvalitu.
+   */
+  surfaceAt(x, z) {
+    const f = this.fine ? this.fine.sample(x, z) : null
+    return f == null ? this.heightAt(x, z) : f
   }
 
   /** Normála terénu (pro svahové proudění a barvy). */
@@ -206,7 +225,7 @@ export class Terrain {
    * jsou modré a prokreslené, ne černé díry.
    */
   applyShadows(sunDir, cloudTex) {
-    const lit = this._bakeSunShadow(sunDir)
+    const lit = this._lit = this._bakeSunShadow(sunDir)
     for (const ch of this._chunks) {
       const arr = new Float32Array(ch.w * ch.h)
       const wat = new Float32Array(ch.w * ch.h)
@@ -225,6 +244,34 @@ export class Terrain {
     if (this.u.uCloudTex.value) this.u.uCloudTex.value.dispose()
     this.u.uCloudTex.value = cloudTex
     this.u.uSunDir.value.copy(sunDir)
+  }
+
+  /** Podíl přímého slunce v bodě (0 = ve stínu hřebene) — pro domy a jemný reliéf. */
+  shadowAt(x, z) {
+    if (!this._lit) return 1
+    return this._sampleCoarse(this._lit, this._shW, this._shH, this._shStep,
+      Math.min(this.gw - 1, Math.max(0, x / this.sizeX * (this.gw - 1))),
+      Math.min(this.gh - 1, Math.max(0, z / this.sizeZ * (this.gh - 1))))
+  }
+
+  /** Barva vrcholu hrubé sítě v bodě (bilineárně) — jemný reliéf na ni navazuje. */
+  tintAt(x, z, out, o = 0) {
+    const fx = Math.min(this.gw - 1.001, Math.max(0, x / this.sizeX * (this.gw - 1)))
+    const fz = Math.min(this.gh - 1.001, Math.max(0, z / this.sizeZ * (this.gh - 1)))
+    const x0 = fx | 0, z0 = fz | 0, tx = fx - x0, tz = fz - z0
+    const c = this._colors, i = (z0 * this.gw + x0) * 3, j = i + this.gw * 3
+    const a = (1 - tx) * (1 - tz), b = tx * (1 - tz), d = (1 - tx) * tz, e = tx * tz
+    out[o] = c[i] * a + c[i + 3] * b + c[j] * d + c[j + 3] * e
+    out[o + 1] = c[i + 1] * a + c[i + 4] * b + c[j + 1] * d + c[j + 4] * e
+    out[o + 2] = c[i + 2] * a + c[i + 5] * b + c[j + 2] * d + c[j + 5] * e
+  }
+
+  /** Další materiál se stejným povrchem: 'WF_FINE' jemný reliéf, 'WF_BLD' budovy. */
+  makeMaterial(define, opts = {}) {
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this._mat.map, ...opts })
+    mat.defines = { [define]: 1 }
+    this._installShader(mat)
+    return mat
   }
 
   /** Barva leteckého snímku v daném místě (lineární RGB); bez snímku null. */
@@ -252,17 +299,36 @@ export class Terrain {
         .replace('#include <common>', `#include <common>
           attribute float aShadow;
           attribute float aWater;
+          #ifdef WF_BLD
+            attribute vec4 aWall; // x = 1 zeď, y = metry podél zdi, z = metry nad patou, w = slunce
+            varying vec3 vWall;
+          #endif
+          uniform vec2 uMapSize;
           varying float vShadow;
           varying float vWater;
           varying vec2 vWXZ;
           varying float vWY;
           varying float vUpY;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vShadow = aShadow;
-          vWater = aWater;
+          #ifdef WF_BLD
+            vShadow = aWall.w;
+            vWater = 0.0;
+            vWall = aWall.xyz;
+          #else
+            vShadow = aShadow;
+            vWater = aWater;
+          #endif
+          #if defined(WF_BLD) || defined(WF_FINE)
+            // snímek se na domy a jemný reliéf promítá shora podle polohy
+            vMapUv = vec2(position.x / uMapSize.x, 1.0 - position.z / uMapSize.y);
+          #endif
           vWXZ = position.xz; // terén je přímo ve světových metrech
           vWY = position.y;
-          vUpY = normal.y;`)
+          #ifdef WF_BLD
+            vUpY = 1.0 - aWall.x; // střecha drží sníh, zeď ne
+          #else
+            vUpY = normal.y;
+          #endif`)
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           varying float vShadow;
@@ -274,8 +340,14 @@ export class Terrain {
           uniform vec4 uCloudRect;
           uniform vec3 uSunDir;
           uniform float uPhoto, uSat, uLift, uDetailOn, uPatchAOn, uPatchBOn, uSnowLine, uSnow;
-          uniform sampler2D uDetail, uPatchA, uPatchB;
-          uniform vec4 uPatchARect, uPatchBRect;
+          uniform sampler2D uDetail, uPatchA, uPatchB, uWater;
+          uniform vec4 uPatchARect, uPatchBRect, uWaterRect, uFineRect;
+          uniform float uWaterOn, uFineOn, uFineInset, uTime, uDusk;
+          uniform vec3 uSky;
+          #ifdef WF_BLD
+            varying vec3 vWall;
+          #endif
+          float wfWater; // kolik vody je v tomhle bodě (maska z mapy / pokrytí)
           // ostřejší výřez snímku: uvnitř obdélníku přebije základ, k okraji
           // se do něj ztrácí; bílá = výřez tam nemá data (za hranicí)
           vec3 wfPatch(vec3 base, sampler2D tex, vec4 rect, float on) {
@@ -286,6 +358,24 @@ export class Terrain {
             return mix(base, c, smoothstep(0.0, 0.1, e) * valid * on);
           }`)
         .replace('#include <map_fragment>', `#include <map_fragment>
+          #if !defined(WF_FINE) && !defined(WF_BLD)
+            // pod výřezem jemného reliéfu se hrubá síť nekreslí (jinak by z něj trčela)
+            if (uFineOn > 0.5) {
+              vec2 fuv = (vWXZ - uFineRect.xy) / uFineRect.zw;
+              if (min(min(fuv.x, 1.0 - fuv.x), min(fuv.y, 1.0 - fuv.y)) > uFineInset) discard;
+            }
+          #endif
+          wfWater = vWater;
+          #ifndef WF_BLD
+            if (uWaterOn > 0.5) {
+              vec2 wuv = (vWXZ - uWaterRect.xy) / uWaterRect.zw;
+              // k okraji masky hladina plynule mizí — velká přehrada by jinak
+              // měla po vodě rovnou čáru tam, kde maska končí
+              float we = min(min(wuv.x, 1.0 - wuv.x), min(wuv.y, 1.0 - wuv.y));
+              if (we > 0.0)
+                wfWater = max(wfWater, texture2D(uWater, vec2(wuv.x, 1.0 - wuv.y)).r * smoothstep(0.0, 0.16, we));
+            }
+          #endif
           if (uPhoto > 0.5) {
             vec3 ph = diffuseColor.rgb;
             float noData = step(0.9, min(ph.r, min(ph.g, ph.b))); // bílá = bez snímku
@@ -315,10 +405,36 @@ export class Terrain {
             // sníh: nad sněhovou čarou, s roztřepeným okrajem; na stěnách
             // a pod korunami ho ubývá
             float sn = uSnow * smoothstep(uSnowLine - 60.0, uSnowLine + 150.0, vWY + (dM.r - 0.5) * 280.0)
-              * smoothstep(0.30, 0.72, vUpY) * (1.0 - 0.55 * forest);
+              * smoothstep(0.30, 0.72, vUpY) * (1.0 - 0.55 * forest) * (1.0 - wfWater);
             ph = mix(ph, vec3(0.53, 0.56, 0.60) * (0.92 + 0.16 * dF.r), sn);
+            // hladina: fotka vody je tmavá a mrtvá — přimíchat odraz oblohy,
+            // tím víc, čím plošeji se na ni díváš (Fresnel)
+            vec3 upV = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+            float cosT = clamp(dot(upV, normalize(vViewPosition)), 0.0, 1.0);
+            float fres = 0.05 + 0.95 * pow(1.0 - cosT, 4.0);
+            ph = mix(ph, ph * 0.45 + uSky * (0.18 + 0.82 * fres), wfWater * 0.9);
             diffuseColor.rgb = ph;
-          }`)
+          }
+          #ifdef WF_BLD
+            if (vWall.x > 0.5) {
+              // zeď: omítka v barvě domu (barva vrcholu) a řady oken; z dálky
+              // okna splynou, ať se neroztřepou do moaré
+              vec2 cell = vec2(vWall.y / 2.7, vWall.z / 3.1);
+              vec2 f = fract(cell);
+              float win = step(0.26, f.x) * step(f.x, 0.74) * step(0.30, f.y) * step(f.y, 0.78)
+                * step(0.4, vWall.z) * (1.0 - smoothstep(500.0, 1500.0, length(vViewPosition)));
+              float rnd = fract(sin(dot(floor(cell), vec2(12.9898, 78.233))) * 43758.5453);
+              vec3 wall = vec3(0.80 + 0.20 * smoothstep(0.0, 2.5, vWall.z)); // u země ztmavne
+              diffuseColor.rgb = mix(wall, vec3(0.20, 0.25, 0.31), win);
+              totalEmissiveRadiance += vec3(1.0, 0.74, 0.40) * win * step(0.5, rnd) * uDusk * 1.5;
+            }
+          #endif`)
+        .replace('#include <color_fragment>', `
+          #ifdef WF_BLD
+            diffuseColor.rgb *= vColor * 2.0; // barva domů je v bajtech, poloviční
+          #else
+            #include <color_fragment>
+          #endif`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           vec2 cuv = (vWXZ - uCloudRect.xy) / uCloudRect.zw;
           float cloud = texture2D(uCloudTex, cuv).r;
@@ -328,8 +444,15 @@ export class Terrain {
           // Lambert specular nesčítá, proto jde odlesk do directDiffuse.
           // Normála i pohled jsou ve view space → slunce převést tamtéž.
           vec3 sunV = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
-          float spec = pow(max(dot(reflect(-sunV, normal), geometryViewDir), 0.0), 80.0);
-          reflectedLight.directDiffuse += vWater * spec * vec3(1.0, 0.98, 0.9) * 2.4 * lit;`)
+          if (wfWater > 0.01) {
+            // hladina je vodorovná a čeří se: dvě vrstvy vlnek proti sobě
+            vec2 r1 = texture2D(uDetail, vWXZ / 61.0 + vec2(uTime * 0.021, uTime * 0.013)).rb;
+            vec2 r2 = texture2D(uDetail, vWXZ / 17.0 - vec2(uTime * 0.034, -uTime * 0.027)).rb;
+            vec3 rip = vec3((r1.x + r2.x - 1.0) * 0.16, 1.0, (r1.y + r2.y - 1.0) * 0.16);
+            vec3 nW = normalize(mix(normal, normalize((viewMatrix * vec4(rip, 0.0)).xyz), min(1.0, wfWater * 1.5)));
+            float rv = max(dot(reflect(-sunV, nW), geometryViewDir), 0.0);
+            reflectedLight.directDiffuse += wfWater * (pow(rv, 90.0) * 2.4 + pow(rv, 9.0) * 0.20) * vec3(1.0, 0.98, 0.9) * lit;
+          }`)
     }
   }
 
@@ -547,6 +670,7 @@ export class Terrain {
       map.colorSpace = THREE.SRGBColorSpace
       map.anisotropy = 8
     }
+    this._colors = colors
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map })
     this._mat = mat
     this._installShader(mat)

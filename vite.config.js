@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 // Sdílená logika s Vercel funkcemi — jeden zdroj pravdy pro token, týdny,
 // žebříčky i duchy. Lokálně se liší jen úložiště (soubory místo KV).
-import { handleScores, handleGhost, handleShare } from './api/_lib.js'
+import { handleScores, handleGhost, handleShare, handleStat } from './api/_lib.js'
 
 // Lokální podpisový klíč platí v rámci běhu serveru (restart = nová sada
 // tokenů; pro testovací VPS dostačuje).
@@ -26,6 +26,12 @@ const io = {
     fs.mkdirSync(DATA_DIR, { recursive: true })
     fs.writeFileSync(fileOf(key), JSON.stringify(obj))
   },
+  incr(key, field) {
+    const o = this.get(key) || {}
+    o[field] = (o[field] || 0) + 1
+    this.set(key, o)
+  },
+  hashes(keys) { return keys.map(k => this.get(k) || {}) },
 }
 
 const rateMap = new Map() // ip → [timestamps]
@@ -58,17 +64,21 @@ function apiMiddleware(req, res, next) {
       res.end(out.html)
     })
   }
+  const stat = u.pathname === '/api/stat' || u.pathname === '/statistiky'
+  if (u.pathname === '/statistiky') query.html = '1'
   const handle = u.pathname === '/api/scores' ? handleScores
-    : u.pathname === '/api/ghost' ? handleGhost : null
+    : u.pathname === '/api/ghost' ? handleGhost : stat ? handleStat : null
   if (!handle) return next()
   const reply = out => {
     res.statusCode = out.status
+    if (out.html) { res.setHeader('Content-Type', 'text/html; charset=utf-8'); return res.end(out.html) }
     if (out.jpeg) { res.setHeader('Content-Type', 'image/jpeg'); return res.end(out.jpeg) }
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     res.end(JSON.stringify(out.body))
   }
   if (req.method !== 'POST') return handle({ method: req.method, query }, io).then(reply)
-  if (rateLimited(req.socket.remoteAddress || '?')) {
+  // počítadla chodí po hrstech (návštěva = čtyři události) — limit je pro zápisy výsledků
+  if (!stat && rateLimited(req.socket.remoteAddress || '?')) {
     return reply({ status: 429, body: { error: 'Příliš mnoho pokusů, zkus to za chvíli.' } })
   }
   collectBody(req, body => {

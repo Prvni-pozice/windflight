@@ -7,14 +7,17 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/controls.test.mjs && node tests/pitch-consistency.test.mjs && node tests/tasks.test.mjs && node tests/progress.test.mjs && node tests/world.test.mjs",
+    "test": "node tests/controls.test.mjs && node tests/pitch-consistency.test.mjs && node tests/tasks.test.mjs && node tests/progress.test.mjs && node tests/world.test.mjs && node tests/detail.test.mjs",
     "test:fly": "node tests/fly.mjs"
   },
   "dependencies": {
+    "@mapbox/vector-tile": "^2.0.5",
+    "lerc": "^3.0.0",
+    "pbf": "^4.0.2",
     "three": "^0.170.0"
   },
   "devDependencies": {
-    "vite": "^7.1.11",
-    "geotiff": "^2.1.3"
+    "geotiff": "^2.1.3",
+    "vite": "^7.1.11"
   }
 }
