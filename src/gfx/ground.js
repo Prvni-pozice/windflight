@@ -179,11 +179,11 @@ export class Ground {
           .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness;')
           .replace('#include <normal_fragment_maps>', NORMAL + /* glsl */`
             // zblízka by byl snímek rozmazaný → jemná kresba trávy a hlíny
-            float near = 1.0 - smoothstep(60.0, 900.0, wfDist);
+            float near = 1.0 - smoothstep(60.0, 900.0, wfDist), grain = 0.0;
             if (near > 0.0) {
               float n1 = texture2D(uNoise, vWorldP.xz / 2.3).b, n2 = texture2D(uNoise, vWorldP.xz / 13.0).b, n3 = texture2D(uNoise, vWorldP.xz / 0.61).b;
               float k = (n2 - 0.5) * 0.5 + (n1 - 0.5) * 0.55 * (1.0 - smoothstep(30.0, 260.0, wfDist)) + (n3 - 0.5) * 0.7 * (1.0 - smoothstep(6.0, 50.0, wfDist));
-              diffuseColor.rgb *= 1.0 + k * near * (1.0 - wfWater);
+              grain = k * near; diffuseColor.rgb *= 1.0 + grain * (1.0 - wfWater);
             }
             // podrost: zelenohnědá tma pod stromy místo rozmazané fotky korun
             float wl = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
@@ -192,7 +192,10 @@ export class Ground {
               float sn = snowAt(vWorldP.y, wfUp, texture2D(uNoise, vWorldP.xz / 410.0).b) * (1.0 - wfWater) * (1.0 - 0.45 * wfWood);
               if (sn > 0.0) {
                 float gr = texture2D(uNoise, vWorldP.xz / 38.0).b, l0 = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.77, 0.81, 0.87) * (0.88 + 0.16 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)), sn);
+                // skály, rýhy a vyfoukaná místa ze snímku prosvítají i sněhem, jinak je plochý
+                float rock = clamp(1.0 + 1.5 * dot(texture2D(uPhoto, puv).rgb - textureLod(uPhoto, puv, 3.0).rgb, vec3(0.333)), 0.62, 1.22);
+                sn *= smoothstep(0.12, 0.62, sn + (rock - 1.0) * 1.4); // okraj sněhu kopíruje skály, není rozmazaný
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.77, 0.81, 0.87) * (0.88 + 0.16 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)) * rock * (1.0 + 0.3 * grain), sn);
                 roughnessFactor = mix(roughnessFactor, 0.55, sn);
               }
             }

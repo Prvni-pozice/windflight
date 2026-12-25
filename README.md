@@ -35,6 +35,10 @@ skutečnými místy. Bez termiky a svahového proudění to nejde — měří se
 Termika se cílovým branám vyhýbá (do cíle se klesá) a všechny tratě oblasti
 sdílejí jedno pole termik (`liftSetup` v `src/tasks.js`).
 
+Větroň neumí prudce klesat (naplno potlačený ztratí jen asi 5 m na 100 m).
+Brána proto nikdy neleží níž, než kam se od předchozí doletí rovně
+(`Gates.setRoute`); hlídá to test v `tests/tasks.test.mjs`.
+
 ## Česko a „moje obec“ (10. 12. 2026)
 Úvodní obrazovka se ptá **„Nad kterou obcí chceš letět?“** — hledá se v 16 626
 obcích a částech měst (bez háčků, stejnojmenné vsi rozliší nejbližší město),
@@ -126,8 +130,15 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
 - **Větroně** (`glider-model.js`): pět typů z profilů, kormidla se hýbou
   podle řízení, v kabině živé budíky.
 - **Kvalita** (`levels.js`): nízká / střední / vysoká / nejvyšší. Sama se
-  volí podle zařízení a plynulosti (`_watchFps`): nejdřív ubere rozlišení,
-  pak stupeň; telefon s rezervou zkusí příště střední.
+  volí podle zařízení a plynulosti (`pace.js`): nejdřív ubere ostrost, pak
+  stupeň; telefon s rezervou se naopak zaostří a příště zkusí střední. Každý
+  krok si ověří — když rozmazání nezrychlí (úsporný režim iPhonu má strop
+  30 snímků/s), vrátí ho. Po přepnutí stupně se vždy začíná na plné ostrosti.
+- **Celá obrazovka** (`fullscreen.js`): počítač, Android a iPad tlačítkem ⛶.
+  Safari na iPhonu to stránkám nedovolí → na šířku se lišta schová přejetím
+  prstu nahoru (proto je tam dokument vyšší než displej), úplně bez lišt je
+  hra z ikony na ploše (`manifest.webmanifest`). Ikona má vlastní uložené
+  rekordy, se Safari je nesdílí. Kresba ikony: `scripts/icon.svg`.
 - Efekty hry (brány, stuhy stoupáků, vlečky, duha) se kreslí až přes hotový
   obraz (`fx.js`), aby je nepřebarvila atmosféra.
 

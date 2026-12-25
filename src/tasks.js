@@ -172,14 +172,14 @@ export function buildTasks(region, terrain, date = todayPrague(), { forceDaily =
 
   if (region.source === 'baked') {
     const s = region.start
-    const start = { ...terrain.fromLatLon(s.lat, s.lon), alt: s.alt, heading: s.headingDeg * Math.PI / 180 }
-    out.race = { type: 'race', start, gates: region.race.map(P) }
-    out.sprint = { type: 'sprint', start, gates: region.sprint.map(P) }
+    const start = { ...terrain.fromLatLon(s.lat, s.lon), alt: s.alt }
+    const from = gates => ({ ...start, heading: headingTo(start, gates[0]) }) // čelem k první bráně
+    for (const type of ['race', 'sprint']) { const gates = region[type].map(P); out[type] = { type, start: from(gates), gates } }
     out.daily = null
     if (daily) {
       const rng = mulberry32(hashStr(`${region.id}:${date}`))
       const gates = pickRoute(region.pool.map(P), start, P(region.finish), 4, 11000, rng, 1800, true)
-      out.daily = { type: 'daily', start: { ...start, heading: headingTo(start, gates[0]) }, gates, date }
+      out.daily = { type: 'daily', start: from(gates), gates, date }
     }
   } else {
     // domov = první pojmenovaný bod; start nad ním, cíl zase tam

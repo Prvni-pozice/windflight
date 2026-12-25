@@ -11,6 +11,14 @@
   <meta property="og:description" content="Proleť se nad svým domem. Skutečná krajina z leteckých snímků, opravdové počasí, žebříček obcí." />
   <meta property="og:image" content="/og.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
+  <!-- ikona na ploše telefonu: hra se z ní spouští bez lišt prohlížeče -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon-180.png" />
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Windflight" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0c1622" />
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {
@@ -22,6 +30,13 @@
       -webkit-tap-highlight-color: transparent;
     }
     canvas { display: block; }
+    #view { position: fixed; top: 0; left: 0; }
+    /* Safari na iPhonu schová lištu, jen když se posouvá celá stránka → dokument
+       je tam vyšší než displej (fullscreen.js); hra sama se posouvat nenechá */
+    html.ios-bar, html.ios-bar body { height: auto; overflow: visible; touch-action: pan-y; }
+    html.ios-bar body { min-height: calc(100lvh + 300px); }
+    html.ios-bar body > * { touch-action: none; }
+    html.ios-bar body > .overlay, html.ios-bar #bar-hint { touch-action: pan-y; }
 
     #loading {
       position: fixed; inset: 0; z-index: 40; display: flex;
@@ -35,7 +50,7 @@
       background: rgba(8, 18, 30, 0.82);
       color: #eaf3fb; text-align: center; padding: 24px;
       backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-      overflow-y: auto;
+      overflow-y: auto; overscroll-behavior: contain;
     }
     .overlay.hidden { display: none; }
     /* menu: krajina pod ním má být vidět; rozmazání přes celou plochu by navíc
@@ -403,12 +418,15 @@
     #mute-btn, #map-btn { pointer-events: auto; cursor: pointer; }
 
     /* výzva k otočení na šířku — jen mobil v portrétu, dá se odmítnout */
-    #rotate-hint {
+    #rotate-hint, #bar-hint {
       position: fixed; inset: 0; z-index: 30; display: none;
       flex-direction: column; align-items: center; justify-content: center; gap: 14px;
       background: rgba(8, 18, 30, 0.94); color: #eaf3fb; text-align: center; padding: 28px;
     }
-    #rotate-hint .rot-ic { font-size: 3rem; }
+    #rotate-hint .rot-ic, #bar-hint .rot-ic { font-size: 3rem; }
+    html.bar-hint #bar-hint { display: flex; z-index: 31; }
+    #bar-hint .rot-ic { animation: swipeUp 1.4s ease-in-out infinite; }
+    @keyframes swipeUp { 0% { transform: translateY(22px); opacity: 0; } 40% { opacity: 1; } 100% { transform: translateY(-22px); opacity: 0; } }
     @media (orientation: portrait) and (pointer: coarse) {
       body:not(.allow-portrait) #rotate-hint { display: flex; }
     }
@@ -494,6 +512,7 @@
       <button class="link-btn" id="invite-link">🔗 Pozvat sousedy</button>
       <button class="link-btn" id="help-link">❓ Jak se létá</button>
       <button class="link-btn" id="settings-link">⚙ Nastavení</button>
+      <button class="link-btn full-btn">⛶ Celá obrazovka</button>
     </div>
     <div class="attribution" id="attribution"></div>
   </div>
@@ -603,6 +622,12 @@
     <div>Otoč telefon <b>na šířku</b> — v údolí uvidíš víc a HUD se vejde.</div>
     <button class="link-btn" id="rotate-dismiss">Chci hrát na výšku</button>
   </div>
+  <div id="bar-hint">
+    <div class="rot-ic">👆</div>
+    <div>Přejeď prstem <b>nahoru</b> a lišta Safari se schová.</div>
+    <div class="muted" style="max-width:440px">Úplně bez lišt: v Safari <b>Sdílet → Přidat na plochu</b> a spouštěj hru z ikony.</div>
+    <button class="link-btn" id="bar-dismiss">Hrát i s lištou</button>
+  </div>
   <canvas id="minimap" style="display:none; position:fixed; left:12px; bottom:calc(60px + env(safe-area-inset-bottom,0)); z-index:10; border-radius:10px; border:1px solid rgba(255,255,255,0.25); opacity:0.92;"></canvas>
   <div id="gate-info" style="display:none"><span id="gate-text"></span> <span id="gate-glide"></span></div>
   <div id="gate-marker"><span class="ring">⭘</span></div>
@@ -651,6 +676,7 @@
       </div>
     </div>
     <button id="pause-resume-btn" style="margin-top:16px;">▶&nbsp; Pokračovat</button>
+    <button class="link-btn full-btn">⛶ Celá obrazovka</button>
     <button class="link-btn" id="pause-restart-btn">↻ Letět znovu od startu</button>
     <button class="link-btn" id="pause-menu-btn">☰ Menu</button>
   </div>

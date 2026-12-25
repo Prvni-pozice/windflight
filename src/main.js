@@ -22,6 +22,8 @@ import { activeEvent, Snowfall, Bonfires } from './events.js'
 import { loadOnlineTerrain, loadPhoto } from './online-terrain.js'
 import { World } from './gfx/world.js'
 import { ORDER } from './gfx/levels.js'
+import { Pace } from './gfx/pace.js'
+import { initFullscreen } from './fullscreen.js'
 import { track, trackVisit, once, fpsBucket } from './stats.js'
 import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
 import {
@@ -52,7 +54,8 @@ class Game {
     this.isTouch = matchMedia('(pointer: coarse)').matches
 
     this._setupScene()
-    this.world.setLevel(world.level)
+    this.pace = new Pace()
+    this._setLevel(world.level, ORDER.includes(settings.get('quality')) ? 1 : settings.get('sharp')?.[world.level])
     this.world.onHeight = () => this._seatMarks()
 
     this.controls = new FlightControls()
@@ -162,9 +165,10 @@ class Game {
     this.ui.onSens = v => this.controls.setSens(v)
     this.ui.onQuality = v => {
       settings.set('quality', v)
-      if (v === 'auto') settings.set('autoQ', null)
-      this._setLevel(startLevel(this.isTouch))
+      if (v === 'auto') { settings.set('autoCap', null); settings.set('sharp', null) }
       this.ui.toast('Kvalita: ' + (LEVEL_NAME[v] || 'automaticky'))
+      // přestavba obrazu chvíli trvá → nejdřív nechat zavřít výběr a ukázat hlášku
+      requestAnimationFrame(() => setTimeout(() => this._setLevel(startLevel(this.isTouch, v))))
     }
     this.controls.onPad = () => this.ui.toast('🎮 Řídí herní ovladač — šipkou si řízení vezmeš zpátky', 3600)
     this._syncSettings()
@@ -176,7 +180,7 @@ class Game {
     // ladicí háky pro screenshotové kontroly (viz ?cas= ve weather.js);
     // ?dev navíc nespustí smyčku, hru krokuje skript přes __wf.tick(dt)
     if (q.has('debug') || q.has('dev')) window.__wf = this
-    addEventListener('resize', () => this.world.resize())
+    initFullscreen(() => this.state === 'flying' && !this.paused)
     if (q.has('dev')) return
     let last = performance.now()
     this.renderer.setAnimationLoop(now => { const dt = (now - last) / 1000; last = now; this.tick(Math.max(0.001, dt)) })
@@ -275,8 +279,8 @@ class Game {
     track('start_' + (this.runMode === 'free' ? 'free' : this.task.type))
     if (once('start')) track('first_start')
     // telefon začíná na nízké; když ji minulý let utáhl s rezervou, zkusit střední
-    if (this.isTouch && this.world.level === 'low' && this._fast > 20 && !settings.get('autoQ') && !ORDER.includes(settings.get('quality'))) {
-      settings.set('autoUp', 'med'); this.world.setLevel('med'); this._seen = this._fast = 0
+    if (this.isTouch && this.world.level === 'low' && this.pace.fast > 20 && this.pace.cap === Infinity && !settings.get('autoCap') && !ORDER.includes(settings.get('quality'))) {
+      settings.set('autoUp', 'med'); this._setLevel('med', this.world.scale * this.world.density() / this.world.density('med'))
     }
     this._spawn()
     this.gates.group.visible = this.runMode === 'race'
@@ -549,30 +553,30 @@ class Game {
     if (this.local) for (const m of this.local.marks) m.y = this.terrain.surfaceAt(m.x, m.z) + 70
   }
 
-  _setLevel(level) {
-    if (level !== this.world.level) this.world.setLevel(level)
+  /** Přepnout stupeň; ostrost začíná na plné, ne na tom, kam klesla u předchozího. */
+  _setLevel(level, scale = 1) {
+    this.world.scale = scale
+    this.world.setLevel(level)
+    this.pace.reset()
   }
 
   /**
-   * Plynulost: nejdřív ubrat rozlišení, pak teprve stupeň kvality. Když si
-   * hráč stupeň vybral sám, mění se jen rozlišení. Naučený strop se pamatuje.
+   * Plynulost (pace.js): nejdřív ubrat ostrost, pak teprve stupeň kvality;
+   * telefon s rezervou naopak zaostří. Když si hráč stupeň vybral sám, mění se
+   * jen ostrost. Co se automatika naučila, platí i příště.
    */
   _watchFps(dt) {
     if (document.hidden || dt > 0.5) return
-    this._ema = (this._ema ?? 1 / 60) + (dt - (this._ema ?? 1 / 60)) * 0.03
-    this._fps = 1 / this._ema
-    this._seen = (this._seen || 0) + dt
-    if (this._seen < 5) return
-    const w = this.world, fps = this._fps, auto = !ORDER.includes(settings.get('quality'))
-    if (fps < 40) { this._slow = (this._slow || 0) + dt; this._fast = 0 } else { this._slow = 0; this._fast = fps > 57 ? (this._fast || 0) + dt : 0 }
-    if (this._slow > 4) {
-      this._slow = 0; this._seen = 2
-      const i = ORDER.indexOf(w.level)
-      if (w.scale > 0.75 && (fps > 26 || !auto || i === 0)) { w.scale = Math.max(0.72, w.scale - 0.14); w.resize() } else if (auto && i > 0) {
-        w.scale = 1; w.setLevel(ORDER[i - 1]); settings.set('autoQ', w.level); track('quality_down')
-        if (this.state === 'flying') this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${{ low: 'nízkou', med: 'střední', high: 'vysokou' }[w.level]} (změníš v ⚙)`, 4200)
-      } else if (w.scale > 0.5) { w.scale -= 0.1; w.resize() }
-    } else if (this._fast > 25 && w.scale < 1) { this._fast = 0; w.scale = Math.min(1, w.scale + 0.14); w.resize() }
+    const w = this.world, i = ORDER.indexOf(w.level), auto = !ORDER.includes(settings.get('quality'))
+    const act = this.pace.step(dt, w.scale, {
+      min: auto && i === 0 ? 0.6 : 0.75, lower: auto && i > 0,
+      max: this.isTouch && auto ? Math.max(1, Math.min(devicePixelRatio || 1, 2) / w.density()) : 1,
+    })
+    if (act === 'down') {
+      this._setLevel(ORDER[i - 1]); settings.set('autoCap', w.level); track('quality_down')
+      if (this.state === 'flying') this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${{ low: 'nízkou', med: 'střední', high: 'vysokou' }[w.level]} (změníš v ⚙)`, 4200)
+    } else if (act) { w.scale = act; w.resize() }
+    if (act && auto) settings.set('sharp', { [w.level]: w.scale })
   }
 
   _syncSettings() {
@@ -827,7 +831,7 @@ class Game {
       this.runMs += dt * 1000
       // jak hra na tomhle zařízení běží: jednou, po půl minutě letu
       this._flownS = (this._flownS || 0) + dt
-      if (this._flownS > 30 && !this._fpsSent) { this._fpsSent = true; track(fpsBucket(this._fps)) }
+      if (this._flownS > 30 && !this._fpsSent) { this._fpsSent = true; track(fpsBucket(this.pace.fps)) }
       this._collectStats(dt)
       if (this.runMode === 'free') { if (!this.launch) this._updateProx(dt) }
       else {
@@ -1124,10 +1128,9 @@ async function resolveRegion(ref) {
 }
 
 /** Stupeň kvality pro start: volba hráče, jinak podle zařízení a toho, co už na něm nešlo. */
-function startLevel(touch) {
-  const q = new URLSearchParams(location.search).get('kvalita') || settings.get('quality')
+function startLevel(touch, q = new URLSearchParams(location.search).get('kvalita') || settings.get('quality')) {
   if (ORDER.includes(q)) return q
-  const base = touch ? settings.get('autoUp') || 'low' : 'high', cap = ORDER.indexOf(settings.get('autoQ'))
+  const base = touch ? settings.get('autoUp') || 'low' : 'high', cap = ORDER.indexOf(settings.get('autoCap'))
   return cap >= 0 && cap < ORDER.indexOf(base) ? ORDER[cap] : base
 }
 

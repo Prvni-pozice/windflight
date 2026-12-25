@@ -26,7 +26,7 @@ const CZ = {
 export const CHAMONIX = {
   id: 'chamonix', name: 'Mont Blanc', title: 'nad Mont Blankem', source: 'baked',
   center: { lat: 45.9237, lon: 6.8694 },
-  start: { lat: 45.9290, lon: 6.8560, alt: 2600, headingDeg: 20 }, // nad Chamonix, čelem k Bréventu
+  start: { lat: 45.9290, lon: 6.8560, alt: 2600 }, // nad Chamonix
   // [lat, lon, výška brány m n. m., popisek]
   race: [
     [45.9360, 6.8520, 2350, 'Brévent'],

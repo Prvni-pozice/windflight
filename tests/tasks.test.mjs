@@ -2,9 +2,11 @@
 // každý den jiný, a brány musí ležet uvnitř mapy v rozumných rozestupech.
 // Spuštění: node tests/tasks.test.mjs
 import assert from 'node:assert/strict'
-import { REGIONS, regionById, placeRegion, loadTerrain } from './helpers/world.mjs'
+import { THREE, REGIONS, regionById, placeRegion, loadTerrain } from './helpers/world.mjs'
 
 const { buildTasks, liftSetup, dailyRegionId, todayPrague, addDays } = await import('../src/tasks.js')
+const { Glider } = await import('../src/glider.js')
+const { Gates, GATE_R } = await import('../src/gates.js')
 
 const names = t => t.gates.map(g => g.name).join('>')
 let n = 0
@@ -106,6 +108,36 @@ test('uvítací stoupák neleží nad cílem', () => {
     const s = liftSetup(buildTasks(region, loadTerrain(region), dayOf(region.id)))
     assert.ok(s.forced.length >= 1, region.id)
     for (const f of s.forced) for (const a of s.avoid) assert.ok(Math.hypot(a.x - f.x, a.z - f.z) >= 700)
+  }
+})
+
+test('na každou bránu pod sebou jde doletět rovně, bez vykroužení výšky', () => {
+  const scene = { add() {}, remove() {} }, wind = new THREE.Vector3(), air = { heightAt: () => -1e4 }
+  const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
+  /** Jediný přímý nálet; vrací, o kolik metrů proletí moc vysoko (0 = trefil / je nízko). */
+  const over = (from, heading, g) => {
+    const p = new Glider(scene); p.reset(new THREE.Vector3(from.x, from.y, from.z), heading)
+    let best = Infinity, hi = 0, near = Infinity
+    for (let t = 0; t < 600; t += 0.1) {
+      const D = Math.hypot(g.x - p.pos.x, g.z - p.pos.z), up = p.pos.y - g.y, d = Math.hypot(D, up)
+      if (d < best) { best = d; hi = up }
+      near = Math.min(near, D); if (best < GATE_R || D > near + 40) break
+      const e = wrap(Math.atan2(g.x - p.pos.x, -(g.z - p.pos.z)) - p.heading)
+      p.update(0.1, { roll: Math.max(-1, Math.min(1, e * 2)), pitch: up > 20 ? 1 : up < -20 ? -0.2 : 0 }, 0, wind, air)
+    }
+    return best > GATE_R && hi > 0 ? best - GATE_R : 0
+  }
+  for (const region of REGIONS) {
+    const terrain = loadTerrain(region)
+    for (const task of Object.values(buildTasks(region, terrain, dayOf(region.id)))) for (const top of [Infinity, 1500]) { // i pod nízkými mraky
+      const gates = new Gates(scene, terrain, top); gates.setRoute(task.gates, task.start)
+      let p = { x: task.start.x, y: task.start.alt, z: task.start.z }
+      gates.list.forEach((g, i) => {
+        const m = over(p, i ? Math.atan2(g.x - p.x, -(g.z - p.z)) : task.start.heading, g)
+        assert.equal(m, 0, `${region.id} ${task.type}, brána ${i + 1} ${g.name} (strop ${top}): o ${Math.round(m)} m moc nízko`)
+        p = g
+      })
+    }
   }
 })
 

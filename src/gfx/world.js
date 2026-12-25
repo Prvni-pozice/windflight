@@ -22,7 +22,7 @@ export class World {
     const r = this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false, stencil: false })
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap
     r.info.autoReset = false
-    document.body.appendChild(r.domElement)
+    r.domElement.id = 'view'; document.body.prepend(r.domElement)
     this.scene = new THREE.Scene(); this.fxScene = new THREE.Scene()
     this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1, 3e5)
     this.land = terrain.land = new Land(terrain, r, { src: alps ? 'alps' : 'dmr5g', surf: L.surf })
@@ -82,9 +82,16 @@ export class World {
     this.resize()
   }
 
+  /** Hustota bodů při měřítku 1. */
+  density(level = this.level) {
+    const L = LEVELS[level]
+    return Math.min(devicePixelRatio || 1, 2, Math.max(L.pr, Math.sqrt(L.mp * 1e6 / (innerWidth * innerHeight))))
+  }
+
   resize() {
     const c = this.camera
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, LEVELS[this.level].pr) * this.scale)
+    this.w = innerWidth; this.h = innerHeight
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, this.density() * this.scale))
     this.renderer.setSize(innerWidth, innerHeight)
     this.sky.setSize(innerWidth, innerHeight)
     c.aspect = innerWidth / innerHeight; c.updateProjectionMatrix()
@@ -124,7 +131,11 @@ export class World {
     if (this._mapT > 0.4) { this._mapT = 0; this.sky.map.draw(clouds, rain) }
   }
 
-  render(dt, focus) { this.renderer.info.reset(); this.sky.render(dt, focus) }
+  render(dt, focus) {
+    // hlídat přímo rozměr: iPhone při otočení a schování lišt hlásí resize dřív, než platí
+    if (innerWidth !== this.w || innerHeight !== this.h) this.resize()
+    this.renderer.info.reset(); this.sky.render(dt, focus)
+  }
 
   /** Před startem: doplnit stromy, domy a snímky v okolí, ať se neskládají před očima. */
   async warm(focus, ms = 4000) {

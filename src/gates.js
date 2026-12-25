@@ -33,14 +33,22 @@ export class Gates {
     scene.add(this.group)
   }
 
-  /** Postaví brány trati. @param gates [{x, z, alt, name}] @param from {x,z} start */
+  /**
+   * Postaví brány trati. @param gates [{x, z, alt, name}] @param from {x, z, alt} start
+   * Větroň neumí prudce klesat (naplno potlačený ztratí jen asi 5 m na 100 m),
+   * takže brána hluboko pod předchozí by se musela vykroužit. Nikdy proto
+   * neleží níž, než kam se od předchozí doletí rovně a rychle.
+   */
   setRoute(gates, from) {
     for (const g of this.list) this.group.remove(g.mesh)
     this.list = []
     this.current = 0
+    let prev = { x: from.x, y: from.alt, z: from.z }
     for (const { x, z, alt, name } of gates) {
       // brána nikdy pod terénem (min 150 m nad zemí) ani nad dostupem termiky
-      const y = Math.max(Math.min(alt, this.maxAlt), this.terrain.heightAt(x, z) + 150)
+      const y = Math.max(Math.min(alt, this.maxAlt), this.terrain.heightAt(x, z) + 150,
+        prev.y - 30 - 0.04 * Math.hypot(x - prev.x, z - prev.z))
+      prev = { x, y, z }
       const mesh = new THREE.Mesh(this.ringGeo, this.matFar)
       mesh.position.set(x, y, z)
       this.group.add(mesh)
