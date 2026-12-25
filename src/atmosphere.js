@@ -386,7 +386,7 @@ export class Atmosphere {
       map: tex, transparent: true, fog: false,
       // depthTest ANO: hory duhu zakrývají, takže z ní kouká jen oblouk
       // nad hřebeny — přesně jak to v údolí vypadá
-      depthTest: true, depthWrite: false, opacity: 0.6 * vis,
+      depthTest: true, depthWrite: false, opacity: 0.3 * vis,
     })
     this.rainbow = new THREE.Sprite(mat)
     // kruh 42° kolem protislunečního bodu: poloměr = D·tan(42°); textura má

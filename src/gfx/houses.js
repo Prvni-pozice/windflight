@@ -3,6 +3,7 @@
 // zpřesněný terén a hlídá, jestli do některého nevrážíš.
 import * as THREE from 'three'
 import { lit } from './shading.js'
+import { touched } from './codec.js'
 import { mercFrame } from '../geo.js'
 import { OSM_Z } from '../osm-tiles.js'
 
@@ -83,8 +84,8 @@ export class Houses {
   _drop(t) { t.dead = true; for (const m of t.cells) { this.scene.remove(m); m.geometry.dispose() } t.cells = [] }
 
   /** Výška terénu se v obdélníku změnila (null = všude). */
-  moved(r) {
-    for (const t of this.tiles.values()) for (const m of t.cells) { const s = m.geometry.boundingSphere, c = s.center; if ((!r || (c.x > r[0] - s.radius && c.x < r[2] + s.radius && c.z > r[1] - s.radius && c.z < r[3] + s.radius)) && !this.reseat.includes(m)) this.reseat.push(m) }
+  moved(r, keep) {
+    for (const t of this.tiles.values()) for (const m of t.cells) { const s = m.geometry.boundingSphere, c = s.center, R = s.radius; if (touched(r, keep, c.x - R, c.z - R, c.x + R, c.z + R) && !this.reseat.includes(m)) this.reseat.push(m) }
   }
 
   _seat(m) {

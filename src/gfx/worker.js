@@ -6,7 +6,7 @@
 import Lerc from 'lerc'
 import { mercFrame, terrariumHeight, TERRARIUM_URL, IMAGERY, elevationUrl, IGN_DTM_URL } from '../geo.js'
 import { osmTile, OSM_Z } from '../osm-tiles.js'
-import { spline, inflate, un8, un16 } from './codec.js'
+import { spline, inflate, un8, un16, calm } from './codec.js'
 import { buildHouses } from './house-build.js'
 
 let S = null // nastavení mapy: { meta, src, NS }
@@ -95,7 +95,12 @@ async function jobCore({ base, n }) {
 async function jobFine({ x0, z0, step, n }) {
   const base = new Float32Array(n * n)
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) base[j * n + i] = coreAt(x0 + i * step, z0 + j * step)
-  const a = blend(await raster(S.src === 'alps' ? 'ign' : 'dmr5g', x0, z0, step, step, n, 0.1), base, n)
+  let a = await raster(S.src === 'alps' ? 'ign' : 'dmr5g', x0, z0, step, step, n, 0.1)
+  if (S.src === 'alps') {
+    a = calm(a, n, step < 3 ? 3 : step < 5 ? 2 : 1)
+    for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - base[i]) > 120) a[i] = NaN // ojedinělé kazy
+  }
+  a = blend(a, base, n)
   return [{ heights: a }, [a.buffer]]
 }
 

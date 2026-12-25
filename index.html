@@ -38,6 +38,17 @@
       overflow-y: auto;
     }
     .overlay.hidden { display: none; }
+    /* menu: krajina pod ním má být vidět; rozmazání přes celou plochu by navíc
+       na telefonu stálo víc než celé menu */
+    #start-screen, #win-overlay, #pause-overlay, #crash-overlay {
+      backdrop-filter: none; -webkit-backdrop-filter: none;
+      background: linear-gradient(180deg, rgba(8, 18, 30, 0.5), rgba(8, 18, 30, 0.22) 45%, rgba(8, 18, 30, 0.55));
+      text-shadow: 0 1px 10px rgba(4, 12, 22, 0.75);
+    }
+    #start-screen button, #start-screen select, #start-screen input,
+    #win-overlay button, #pause-overlay button, #crash-overlay button { text-shadow: none; }
+    .overlay h1 { text-shadow: none; filter: drop-shadow(0 2px 8px rgba(4, 12, 22, 0.7)); }
+    #start-screen .chips button, #start-screen .task-card { background-color: rgba(10, 24, 40, 0.55); }
     /* svislé vystředění dvěma pružnými vycpávkami: když se obsah nevejde
        (telefon na šířku), smrsknou se na nulu a jde odrolovat až nahoru —
        s justify-content: center by horní část zmizela mimo obrazovku */

@@ -11,7 +11,8 @@ export class SunMask {
     this.r = renderer; this.size = size; this.land = land
     const rt = () => new THREE.WebGLRenderTarget(size, size, { depthBuffer: false, format: THREE.RedFormat, type: THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
     this.a = rt(); this.b = rt() // hotová mapa a rozpracovaná
-    this.dir = new THREE.Vector3(0, -2, 0); this.tile = -1; this.n = 8; this.stale = false
+    this.dir = new THREE.Vector3(0, -2, 0); this.tile = -1; this.n = Math.max(8, size / 256) // čtverec za snímek stojí všude stejně
+    this.stale = false
     // v horách dohlédne stín z hřebene i 20 km daleko
     const alps = land.game.meta.hmax - land.game.meta.hmin > 1500
     this.mat = new THREE.ShaderMaterial({

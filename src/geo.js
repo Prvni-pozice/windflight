@@ -134,7 +134,7 @@ export const elevationUrl = (service, x0, y0, x1, y1, n, tolerance = 0.1) =>
   `https://ags.cuzk.gov.cz/arcgis2/rest/services/${service}/ImageServer/exportImage` +
   `?bbox=${x0.toFixed(2)},${y0.toFixed(2)},${x1.toFixed(2)},${y1.toFixed(2)}&bboxSR=3857&imageSR=3857` +
   `&size=${n},${n}&interpolation=RSP_BilinearInterpolation&format=lerc&pixelType=F32` +
-  `&compressionTolerance=${tolerance}&f=image`
+  `&compressionTolerance=${tolerance}&adjustAspectRatio=false&f=image` // jinak si server výřez natáhne na čtvercové pixely
 
 /** Výšky terénu ve Francii (IGN RGE ALTI) jako holá 32bitová čísla. */
 export const IGN_DTM_URL = (x0, y0, x1, y1, n) =>

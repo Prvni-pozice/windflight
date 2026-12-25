@@ -232,7 +232,7 @@ class Game {
     this.spray = new SnowSpray(fxScene)
     this.world.setDay({
       sunDir: this.sunDir, elev: this.sun.elevDeg, weather: this.weather, fog: this.atmo.fog,
-      base: this.cond.cloudBase + 40, snowLine: this.snowLineEff,
+      base: this.cond.cloudBase + 200, snowLine: this.snowLineEff,
     })
 
     // kolem čeho krouží kamera v menu: masiv Mont Blancu / domovský bod oblasti
@@ -246,7 +246,7 @@ class Game {
       const g = this.tasks.sprint.gates
       const home = g[g.length - 1] // cíl = domovský bod
       const gh = this.terrain.heightAt(home.x, home.z)
-      this._menuCam = { cx: home.x, cz: home.z, r: 5200, alt: gh + 1500, look: new THREE.Vector3(home.x, gh + 100, home.z) }
+      this._menuCam = { cx: home.x, cz: home.z, r: 2600, alt: gh + 760, look: new THREE.Vector3(home.x, gh + 60, home.z) }
     }
   }
 
@@ -274,6 +274,10 @@ class Game {
     this.vario.winch(null, true)
     track('start_' + (this.runMode === 'free' ? 'free' : this.task.type))
     if (once('start')) track('first_start')
+    // telefon začíná na nízké; když ji minulý let utáhl s rezervou, zkusit střední
+    if (this.isTouch && this.world.level === 'low' && this._fast > 20 && !settings.get('autoQ') && !ORDER.includes(settings.get('quality'))) {
+      settings.set('autoUp', 'med'); this.world.setLevel('med'); this._seen = this._fast = 0
+    }
     this._spawn()
     this.gates.group.visible = this.runMode === 'race'
     this.state = 'flying'
@@ -917,7 +921,7 @@ class Game {
       const ang = t * 0.045
       this.camera.position.set(
         m.cx + Math.cos(ang) * m.r,
-        m.alt + Math.sin(t * 0.11) * 300,
+        m.alt + Math.sin(t * 0.11) * m.r * 0.05,
         m.cz + Math.sin(ang) * m.r,
       )
       this.camera.lookAt(m.look)
@@ -1123,7 +1127,7 @@ async function resolveRegion(ref) {
 function startLevel(touch) {
   const q = new URLSearchParams(location.search).get('kvalita') || settings.get('quality')
   if (ORDER.includes(q)) return q
-  const base = touch ? 'low' : 'high', cap = ORDER.indexOf(settings.get('autoQ'))
+  const base = touch ? settings.get('autoUp') || 'low' : 'high', cap = ORDER.indexOf(settings.get('autoQ'))
   return cap >= 0 && cap < ORDER.indexOf(base) ? ORDER[cap] : base
 }
 

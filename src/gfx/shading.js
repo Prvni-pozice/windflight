@@ -87,6 +87,8 @@ export function lit(mat, o = {}) {
         float wfSun = cloudShade(vWorldP) * (${land});
         directLight.color *= wfSun;
         ${o.back ? `reflectedLight.directDiffuse += directLight.color * diffuseColor.rgb * ${o.back.toFixed(2)} * pow(max(0.0, dot(-geometryViewDir, directLight.direction)), 3.0);` : ''}`))
+    // rozptýlené světlo z oblohy je čistě modré; odrazy od okolí ho doopravdy zklidní
+    sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', '#include <aomap_fragment>\n reflectedLight.indirectDiffuse = mix(vec3(dot(reflectedLight.indirectDiffuse, vec3(0.3, 0.6, 0.1))) * vec3(1.06, 1.0, 0.9), reflectedLight.indirectDiffuse, 0.4);')
     o.patch?.(sh)
   }
   mat.customProgramCacheKey = () => o.key || 'lit' + land + (o.back || '')
@@ -116,6 +118,19 @@ float landH(highp vec2 p) {
   if (c < 1.0) h += (1.0 - c) * spl(uFarH, (q / ${FAR.toFixed(1)} + 0.5) * 1024.0 - 0.5, 1024.0);
   vec2 o = max(abs(q) - 0.5 / uMap.zw, 0.0); // za okrajem mapy klesá se zakřivením Země
   return mix(h, a, w) - dot(o, o) / 12756000.0;
+}
+float landRough(highp vec2 p) { // nejbližší bod bez prolínání: jen na odhad vzdálenosti
+  highp vec2 u = (p - uMap.xy) * uMap.zw + 0.5;
+  if (min(u.x, u.y) > 0.0 && max(u.x, u.y) < 1.0) return texelFetch(uCoreH, ivec2(u * 2048.0), 0).r;
+  return texelFetch(uFarH, clamp(ivec2(((p - uMap.xy) / ${FAR.toFixed(1)} + 0.5) * 1024.0), ivec2(0), ivec2(1023)), 0).r;
+}
+// sklon terénu předpočítaný v land.js: jedno čtení místo desítek
+uniform sampler2D uCoreG, uFarG, uFineG;
+vec2 landG(vec2 p) {
+  highp vec2 u = (p - uFineR.xy) * uFineR.z, q = p - uMap.xy; vec2 m = abs(q) * uMap.zw * 2.0, e = min(u, uFineR.w - 1.0 - u) / max(uFineR.w, 1.0);
+  float w = uFineR.w > 0.5 ? smoothstep(0.01, 0.08, min(e.x, e.y)) : 0.0, c = 1.0 - smoothstep(0.96, 0.998, max(m.x, m.y));
+  vec2 a = texture2D(uFineG, (u + 0.5) / max(uFineR.w, 1.0)).rg, b = texture2D(uCoreG, q * uMap.zw + 0.5).rg, d = texture2D(uFarG, q / ${FAR.toFixed(1)} + 0.5).rg;
+  return mix(mix(d, b, c), a, w);
 }
 bool inMap(vec2 p) { vec2 m = abs(p - uMap.xy) * uMap.zw; return max(m.x, m.y) < 0.4995; }
 vec4 surfAt(vec2 p) { return inMap(p) ? texture2D(uSurf, (p - uMap.xy) * uMap.zw + 0.5) : vec4(0.0); }`

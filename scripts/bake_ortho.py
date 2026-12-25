@@ -73,6 +73,6 @@ def bake(meta_path):
 only = sys.argv[1:]
 for meta in sorted(glob.glob('public/terrain/*.json')):
     name = os.path.basename(meta)[:-5]
-    if name == 'alps-far' or (only and name not in only and name.replace('cz-', '') not in only):
+    if only and name not in only and name.replace('cz-', '') not in only:
         continue
     bake(meta)

@@ -6,7 +6,7 @@ import { THREE, REGIONS, loadTerrain } from './helpers/world.mjs'
 
 const { mercFrame, lonToPx, latToPx } = await import('../src/geo.js')
 const { polygonsOf } = await import('../src/osm-tiles.js')
-const { pack8, pack16, un8, un16, spline } = await import('../src/gfx/codec.js')
+const { pack8, pack16, un8, un16, spline, touched, calm } = await import('../src/gfx/codec.js')
 const { Glider, GLIDERS } = await import('../src/glider.js')
 const { fpsBucket } = await import('../src/stats.js')
 const { handleStat, STAT_EVENTS, todayPrague, prevDay } = await import('../api/_lib.js')
@@ -119,6 +119,26 @@ await test('plynulost se třídí do čtyř košů, které server zná', () => {
   assert.deepEqual([12, 20, 29.9, 30, 44, 45, 60].map(fpsBucket),
     ['fps_lt20', 'fps_20_30', 'fps_20_30', 'fps_30_45', 'fps_30_45', 'fps_45plus', 'fps_45plus'])
   for (const f of [5, 25, 40, 90]) assert.ok(STAT_EVENTS.includes(fpsBucket(f)))
+})
+
+await test('výšky z IGN: posunuté řádky a schody se srovnají, svah zůstane', () => {
+  const n = 40, a = new Float32Array(n * n)
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) a[y * n + x] = 1000 + 3 * x - 5 * (y % 4 === 3 ? y - 3 : y) // každý čtvrtý řádek je kopie jiného
+  const b = calm(a, n, 1)
+  let worst = 0
+  for (let y = 5; y < n - 5; y++) for (let x = 5; x < n - 5; x++) worst = Math.max(worst, Math.abs(b[y * n + x] - (1000 + 3 * x - 5 * y)))
+  assert.ok(worst < 6, `odchylka ${worst}`)
+  const hole = a.slice(); hole[20 * n + 20] = NaN
+  assert.ok(Number.isNaN(calm(hole, n, 0)[20 * n + 20]) && Number.isFinite(calm(hole, n, 1)[20 * n + 22]), 'díra zůstane dírou a nerozleze se')
+})
+
+await test('po posunu jemného výřezu se přesazuje jen to, co se opravdu změnilo', () => {
+  const r = [0, 0, 5000, 4000], keep = [1000, 500, 4000, 3500]
+  assert.equal(touched(null, null, 0, 0, 1, 1), true)
+  assert.equal(touched(r, keep, 6000, 0, 6200, 200), false, 'mimo')
+  assert.equal(touched(r, keep, 2000, 2000, 2256, 2256), false, 'uvnitř beze změny')
+  assert.equal(touched(r, keep, 900, 2000, 1156, 2256), true, 'na hraně')
+  assert.equal(touched(r, undefined, 2000, 2000, 2256, 2256), true, 'první výřez')
 })
 
 void THREE

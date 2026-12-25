@@ -6,7 +6,7 @@
 // Lesy zvedají povrch na část výšky porostu: z dálky je vidět jejich hmota
 // a zdola do nich stromy (trees.js) prorůstají.
 import * as THREE from 'three'
-import { FAR } from './frame.js'
+import { FAR, touched } from './codec.js'
 import { lit, GLSL_HEIGHT } from './shading.js'
 import { IMAGERY } from '../geo.js'
 
@@ -53,7 +53,7 @@ vec3 wfColor(vec3 c, float kind) {
   float l = dot(c, vec3(0.25, 0.65, 0.1));
   float soil = clamp((c.r - c.g) * 9.0, 0.0, 1.0);
   c = max(vec3(0.0), mix(vec3(l), c, mix(1.38, 0.95, soil)));
-  c *= mix(vec3(1.0), vec3(0.62, 0.72, 0.62), soil);
+  c *= mix(vec3(1.0), vec3(0.6, 0.72, 0.5), soil);
   c *= 1.55 / (1.0 + 0.9 * l);
   float green = clamp((c.g - max(c.r, c.b)) * 14.0, 0.0, 1.0);
   c *= mix(vec3(1.0), vec3(1.16, 1.06, 0.72), green);
@@ -72,12 +72,11 @@ const NORMAL = /* glsl */`
   float wfCan = wfS.r * 51.0;
   float wfWood = smoothstep(2.0, 6.0, wfCan);
   {
-    float e = clamp(wfDist * 0.004, uFineR.w > 0.5 ? 2.5 : 7.0, 220.0);
+    float e = clamp(wfDist * 0.004, 5.0, 220.0);
     vec2 q = vWorldP.xz;
     float a = lift(surfAt(q - vec2(e, 0.0)).r) - lift(surfAt(q + vec2(e, 0.0)).r), b = lift(surfAt(q - vec2(0.0, e)).r) - lift(surfAt(q + vec2(0.0, e)).r);
-    vec3 n = vec3(landH(q - vec2(e, 0.0)) - landH(q + vec2(e, 0.0)) + a,
-      2.0 * e, landH(q - vec2(0.0, e)) - landH(q + vec2(0.0, e)) + b);
-    n = normalize(n); wfUp = n.y;
+    vec2 sl = landG(q);
+    vec3 n = normalize(vec3(a / (2.0 * e) - sl.x, 1.0, b / (2.0 * e) - sl.y)); wfUp = n.y;
     // koruny: hrbolatý povrch lesa
     vec2 r = texture2D(uNoise, q / 46.0).rg - 0.5, r2 = texture2D(uNoise, q / 260.0 + 0.3).rg - 0.5;
     n.xz += (r * 2.4 + r2 * 0.9) * wfWood * (1.0 - smoothstep(2500.0, 9000.0, wfDist));
@@ -151,7 +150,7 @@ export class Ground {
           .replace('#include <begin_vertex>', /* glsl */`
             vec2 g = position.xz;
             vec2 w0 = uTile.xy + g * uTile.zw;
-            float d0 = distance(vec3(w0.x, landH(w0), w0.y), uCam);
+            float d0 = distance(vec3(w0.x, landRough(w0), w0.y), uCam);
             float mk = smoothstep(uMorph.x, uMorph.y, d0);
             g -= fract(g * ${(SEG / 2).toFixed(1)}) / ${(SEG / 2).toFixed(1)} * mk;
             vec2 wp = uTile.xy + g * uTile.zw;
@@ -263,9 +262,10 @@ export class Ground {
     throw new Error('bez snímku')
   }
 
-  /** Výšky se změnily: obálky dlaždic spočítat znovu. */
-  heightsChanged() {
+  /** Výšky se změnily: obálky dlaždic spočítat znovu (rect, keep viz land.js). */
+  heightsChanged(r, keep) {
     for (const n of this.nodes.values()) {
+      if (!touched(r, keep, n.ox, n.oz, n.ox + n.sx, n.oz + n.sz)) continue
       let lo = Infinity, hi = -Infinity
       for (let j = 0; j <= 4; j++) for (let i = 0; i <= 4; i++) { const h = this.land.ground(n.ox + i * n.sx / 4, n.oz + j * n.sz / 4); lo = Math.min(lo, h); hi = Math.max(hi, h) }
       const pad = Math.min(400, n.size * 0.12) + 5

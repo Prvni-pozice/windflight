@@ -2,33 +2,25 @@
 // (ruční trať, WorldCover, daleké Alpy); česká místa se skládají z online
 // dlaždic (výšky Terrarium, ortofoto ČÚZK) — viz online-terrain.js.
 //
-// Všechno, co dřív bylo natvrdo „Chamonix“ (start, trať, počasí, vesnice,
-// hladina mlhy, pásma termiky a lesa), je tady jako data oblasti.
+// Všechno, co dřív bylo natvrdo „Chamonix“ (start, trať, počasí,
+// hladina mlhy, pásma termiky), je tady jako data oblasti.
 import * as settings from './settings.js'
 
 const ALPS = {
   thermal: { hMin: 900, hMax: 3100, hOpt: 1900, hSpan: 2400, minSlope: 0.08, flat: 0 },
   ridge: { hMin: 1100, hMax: 3400 },
-  forest: { hMin: 720, hMax: 2200, coverOnly: false },
   cloud: { base0: 2900, min: 2600, max: 4100 },
   fogTop: 1400,
-  // povrch: zapečený satelitní snímek celé mapy + ostré výřezy IGN za letu
-  // (francouzská strana; jinde zůstane satelit)
-  imagery: { base: 's2', patch: 'ign', gain: 1.55, sat: 1.25, lift: 0.7 },
-  fine: { source: 'terrarium', size: 6144 }, // jemný reliéf kolem kluzáku (fine-terrain.js)
+  imagery: { base: 's2' }, // zapečený satelitní snímek celé mapy; ostré snímky řeší gfx/ground.js
 }
 // Česko: nížiny i hory do 1600 m. Termika se bere i z roviny (plachtí se
 // tu hlavně v termice nad poli), les jen tam, kde ho ukazuje letecký snímek.
 const CZ = {
   thermal: { hMin: 0, hMax: 9999, hOpt: 0, hSpan: 0, minSlope: 0, flat: 0.05 },
   ridge: { hMin: 0, hMax: 9999 },
-  // tint: stromy stojí na fotce lesa, která je tmavší než malovaný terén
-  forest: { hMin: 0, hMax: 1350, coverOnly: true, tint: 0x8fa08c },
   cloud: { base0: 1500, min: 1700, max: 2600 },
   fogTop: null, // dopočítá se z nejnižšího místa mapy
-  // povrch: Ortofoto ČR — základ celé mapy (předvolby zapečené) + ostré výřezy za letu
-  imagery: { base: 'cuzk', patch: 'cuzk', gain: 1.6, sat: 1.45, lift: 0.85 },
-  fine: { source: 'dmr5g', size: 4096 },
+  imagery: { base: 'cuzk' }, // Ortofoto ČR — základ celé mapy (předvolby zapečené)
 }
 
 export const CHAMONIX = {
@@ -65,14 +57,6 @@ export const CHAMONIX = {
     [45.9450, 6.8880, 2000, 'Les Praz'],
   ],
   finish: [45.9225, 6.8705, 1550, 'cíl — Chamonix'],
-  // [lat, lon, počet domů, poloměr m]
-  towns: [
-    [45.9237, 6.8694, 160, 900, 'Chamonix'],
-    [45.9790, 6.9260, 60, 500, 'Argentière'],
-    [45.8905, 6.7990, 70, 550, 'Les Houches'],
-    [45.9450, 6.8880, 30, 300, 'Les Praz'],
-  ],
-  runway: { lat: 45.9286, lon: 6.8622, rot: 0.5 },
   menuLook: { lat: 45.8326, lon: 6.8652, alt: 3400 }, // masiv Mont Blancu
   ...ALPS,
 }
@@ -80,7 +64,7 @@ export const CHAMONIX = {
 // České předvolby: střed mapy + pojmenované body (souřadnice ověřené
 // v GeoNames). První bod je „domov“ — nad ním se startuje a končí.
 const cz = (id, name, title, center, pois) => ({
-  id, name, title, source: 'online', center, pois, towns: [], ...CZ,
+  id, name, title, source: 'online', center, pois, ...CZ,
 })
 
 export const REGIONS = [

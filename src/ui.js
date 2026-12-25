@@ -126,8 +126,7 @@ export class UI {
 
   /** Uvedení zdrojů dat: v menu s odkazy na podmínky, za letu krátce v rohu. */
   _attribution() {
-    const im = this.region.imagery || {}
-    const srcs = [...new Set([im.base, im.patch])].map(k => IMAGERY[k]).filter(Boolean)
+    const srcs = (this.region.source === 'online' ? ['cuzk', 's2'] : ['ign', 'swiss', 's2']).map(k => IMAGERY[k])
     const box = $('attribution')
     box.replaceChildren()
     const add = (text, href) => {
@@ -138,11 +137,12 @@ export class UI {
       box.append(a)
     }
     for (const src of srcs) add(src.note, src.link)
-    add(this.region.source === 'online' ? 'výšky Mapzen / AWS Terrain Tiles' : 'terén Copernicus DEM, pokrytí ESA WorldCover')
     if (this.region.source === 'online') {
-      add('jemný reliéf DMR 5G © ČÚZK', IMAGERY.cuzk.link)
+      add('výšky DMR 5G a DMP © ČÚZK', IMAGERY.cuzk.link)
       add('obce GeoNames', 'https://www.geonames.org/')
-    }
+    } else add('výšky a porost © IGN-F, Copernicus DEM, ESA WorldCover', IMAGERY.ign.link)
+    add('výšky obzoru Mapzen / AWS Terrain Tiles', 'https://registry.opendata.aws/terrain-tiles/')
+    add('obloha a mraky Takram (MIT)', 'https://github.com/takram-design-engineering/three-geospatial')
     // budovy a voda: OpenFreeMap žádá právě tohle znění (jiný klient než jejich mapa)
     add('OpenFreeMap', 'https://openfreemap.org/')
     add('© OpenMapTiles', 'https://www.openmaptiles.org/')

@@ -46,12 +46,12 @@ export class World {
     this.houses = new Houses(scene, land)
     this.trees = new Trees(scene, land, renderer)
     this.mask = new SunMask(renderer, land, LEVELS[this.level].mask)
-    land.onChange = (what, rect) => {
+    land.onChange = (what, rect, keep) => {
       this.mask.refresh()
-      if (what !== 'surf') this.ground.heightsChanged()
+      if (what !== 'surf') this.ground.heightsChanged(rect, keep)
       if (what === 'far') return
-      this.trees.changed(rect)
-      if (what === 'height') { this.houses.moved(rect); this.onHeight() }
+      this.trees.changed(rect, keep)
+      if (what === 'height') { this.houses.moved(rect, keep); this.onHeight() }
     }
   }
 

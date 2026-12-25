@@ -176,10 +176,17 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
       const hat = new THREE.SphereGeometry(0.112, 20, 10, 0, 6.2832, 0, 1.5); hat.translate(0, 0.36, z - 0.02); add(hat, flat(0xf0ece0, 0.9), ext); const brim = new THREE.CylinderGeometry(0.17, 0.17, 0.012, 24); brim.translate(0, 0.372, z - 0.03); add(brim, flat(0xf0ece0, 0.9), ext)
     }
     // přístrojová deska a páka
-    const pz = S.two ? -2.62 : -2.12, co = []
-    for (let i = 0; i <= 5; i++) { const t = i / 5; co.push(Array.from({ length: 13 }, (_, k) => { const a = k / 12 * Math.PI; return V(Math.cos(a) * (0.13 + 0.1 * t), -0.08 + Math.sin(a) * (0.13 + 0.1 * t), pz - 0.5 + 0.5 * t) })) }
+    const pz = S.two ? -2.62 : -2.12, co = [], K = curveAt(B, pz), PW = K[1] * 0.93, PY = K[2] * 0.55, PT = 0.1
+    for (let i = 0; i <= 6; i++) { // kryt desky: od boku k boku, dopředu se svažuje pod čelní sklo
+      const t = i / 6, z = pz - 0.62 + 0.66 * t, k = curveAt(B, z), w = k[1] * 0.95, y0 = k[2] * 0.55 - 0.03, up = Math.max(0.01, (PT + 0.03) * (0.35 + 0.65 * Math.sin(t * Math.PI / 2)) - y0)
+      co.push(Array.from({ length: 21 }, (_, q) => { const a = q / 20 * Math.PI, c = Math.cos(a); return V(Math.sign(c) * Math.abs(c) ** 0.75 * w, y0 + Math.sin(a) ** 0.6 * up, z) }))
+    }
     add(smoothN(skin(co, { closed: false, caps: false })), dark)
-    root.userData.panel = makePanel(inner, pz + 0.004)
+    { // čelo desky a noha s ovládáním pod ním
+      const h = new THREE.Shape(); h.moveTo(-PW, PY - 0.05); h.quadraticCurveTo(-PW * 0.92, PT + 0.02, -PW * 0.55, PT + 0.02); h.lineTo(PW * 0.55, PT + 0.02); h.quadraticCurveTo(PW * 0.92, PT + 0.02, PW, PY - 0.05); h.lineTo(PW * 0.9, -0.09); h.lineTo(0.11, -0.13); h.lineTo(0.09, -0.4); h.lineTo(-0.09, -0.4); h.lineTo(-0.11, -0.13); h.lineTo(-PW * 0.9, -0.09); h.closePath()
+      const g = new THREE.ShapeGeometry(h, 10); g.translate(0, 0, pz); add(g, dark, inner, false)
+    }
+    root.userData.panel = makePanel(inner, pz + 0.006, PW * 1.72)
     const st = root.userData.stick = pivot(0, -0.34, pz + 0.42); { const g = new THREE.CylinderGeometry(0.011, 0.014, 0.26, 8); g.translate(0, 0.13, 0); add(g, metal, st); const k = new THREE.CapsuleGeometry(0.02, 0.06, 4, 10); k.translate(0, 0.28, 0); add(k, dark, st) }
   }
 
@@ -223,11 +230,11 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
 }
 
 /** Deska s budíky: rychlost, výška, stoupání, kompas. */
-function makePanel(parent, z) {
-  const c = document.createElement('canvas'); c.width = 640; c.height = 512
+function makePanel(parent, z, w) {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 256
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.32), lit(new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.04, roughness: 0.6 }), { key: 'panel', land: '0.4' }))
-  m.position.set(0, -0.06, z); m.rotation.x = -0.12; parent.add(m)
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, w / 4), lit(new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.04, roughness: 0.6 }), { key: 'panel', land: '0.4' }))
+  m.position.set(0, 0.105 - w / 8, z); parent.add(m)
   const g = c.getContext('2d'), R = 112
   const dial = (x, y, title, a0, a1, n, big, lab, val, unit) => {
     g.save(); g.translate(x, y); g.fillStyle = '#08090a'; g.beginPath(); g.arc(0, 0, R, 0, 7); g.fill(); g.lineWidth = 7; g.strokeStyle = '#4b4e52'; g.stroke()
@@ -237,11 +244,11 @@ function makePanel(parent, z) {
     const a = a0 + (a1 - a0) * Math.max(0, Math.min(1, val)); g.strokeStyle = '#fff'; g.lineWidth = 7; g.lineCap = 'round'; g.beginPath(); g.moveTo(-Math.sin(a) * 18, Math.cos(a) * 18); g.lineTo(Math.sin(a) * R * 0.8, -Math.cos(a) * R * 0.8); g.stroke(); g.fillStyle = '#2a2c30'; g.beginPath(); g.arc(0, 0, 10, 0, 7); g.fill(); g.restore()
   }
   return f => {
-    g.fillStyle = '#1d1f22'; g.fillRect(0, 0, 640, 512)
-    dial(160, 130, 'km/h', 0.4, 5.9, 25, 5, i => i * 10, f.v * 3.6 / 250)
-    dial(480, 130, 'výška', 0, 6.2832, 10, 1, i => (i < 10 ? i : ''), f.alt / 1000 % 1, Math.floor(f.alt / 1000) + ' km')
-    dial(160, 382, 'm/s', -Math.PI * 0.5 - 2.4, -Math.PI * 0.5 + 2.4, 10, 1, i => Math.abs(i - 5), (Math.max(-5, Math.min(5, f.vario)) + 5) / 10, 'stoupání')
-    const h = ((f.heading % 6.2832) + 6.2832) % 6.2832; dial(480, 382, 'kurz', 0, 6.2832, 12, 3, i => ['S', 'V', 'J', 'Z', ''][i / 3], h / 6.2832)
+    g.fillStyle = '#1d1f22'; g.fillRect(0, 0, 1024, 256)
+    dial(128, 128, 'km/h', 0.4, 5.9, 25, 5, i => i * 10, f.v * 3.6 / 250)
+    dial(384, 128, 'výška', 0, 6.2832, 10, 1, i => (i < 10 ? i : ''), f.alt / 1000 % 1, Math.floor(f.alt / 1000) + ' km')
+    dial(640, 128, 'm/s', -Math.PI * 0.5 - 2.4, -Math.PI * 0.5 + 2.4, 10, 1, i => Math.abs(i - 5), (Math.max(-5, Math.min(5, f.vario)) + 5) / 10, 'stoupání')
+    const h = ((f.heading % 6.2832) + 6.2832) % 6.2832; dial(896, 128, 'kurz', 0, 6.2832, 12, 3, i => ['S', 'V', 'J', 'Z', ''][i / 3], h / 6.2832)
     t.needsUpdate = true
   }
 }

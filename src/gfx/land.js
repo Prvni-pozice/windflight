@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { FAR, Frame } from './frame.js'
 import { spline, smooth } from './codec.js'
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 
 const N = 2048, NF = 1024 // výšky mapy ~16 m, obzor 200 m
 const GRID = 8 // bloků porostu na stranu
@@ -15,7 +16,8 @@ export class Land {
     this.game = terrain; this.r = renderer; this.frame = new Frame(terrain.meta)
     this.src = o.src; this.NS = o.surf; this.NB = this.NS / GRID
     this.sx = this.frame.sx; this.sz = this.frame.sz
-    this.onChange = () => {} // (co, obdélník) → stromy a domy se posadí znovu, stíny přepočítají
+    // (co, obdélník, nezměněný vnitřek) → stromy a domy se posadí znovu, stíny přepočítají
+    this.onChange = () => {}
     this.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
     this.jobs = new Map(); this.id = 0
     this.worker.onmessage = ({ data }) => { const j = this.jobs.get(data.id); this.jobs.delete(data.id); data.error ? j.bad(new Error(data.error)) : j.ok(data.res) }
@@ -75,7 +77,34 @@ export class Land {
       uCoreH: { value: this.coreTex }, uFarH: { value: this.farTex }, uSurf: { value: this.surfTex },
       uFineH: { value: this.farTex }, uFineR: { value: new THREE.Vector4(0, 0, 1, 0) }, // roh, 1/krok, počet bodů (0 = vypnuto)
       uBase: { value: this.basePhoto }, uFarPhoto: { value: this.farPhoto },
+      uCoreG: { value: null }, uFarG: { value: null }, uFineG: { value: null },
     }
+    this.slopes = {}
+    this._slope('uCoreG', this.coreTex, N, m.sx / N, m.sz / N); this._slope('uFarG', this.farTex, NF, FAR / NF, FAR / NF)
+    this.U.uFineG.value = this.U.uCoreG.value
+  }
+
+  /** Sklon terénu do textury s mipmapami: světlo na povrchu pak stojí jedno čtení. */
+  _slope(name, tex, n, dx, dz) {
+    this.slopeQuad ||= new FullScreenQuad(new THREE.ShaderMaterial({
+      uniforms: { t: { value: null }, k: { value: new THREE.Vector2() }, n: { value: 0 } }, depthTest: false, depthWrite: false,
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: /* glsl */`uniform highp sampler2D t; uniform highp vec2 k; uniform int n;
+        float H(int x, int y) { return texelFetch(t, clamp(ivec2(gl_FragCoord.xy) + ivec2(x, y), ivec2(0), ivec2(n - 1)), 0).r; }
+        void main() {
+          float a = H(-1, -1), b = H(1, -1), c = H(-1, 1), d = H(1, 1);
+          gl_FragColor = vec4((b + d - a - c + 6.0 * (H(1, 0) - H(-1, 0))) / 16.0 * k.x, (c + d - a - b + 6.0 * (H(0, 1) - H(0, -1))) / 16.0 * k.y, 0.0, 1.0);
+        }`,
+    }))
+    let rt = this.slopes[name]
+    if (rt?.width !== n) {
+      rt?.dispose()
+      rt = this.slopes[name] = new THREE.WebGLRenderTarget(n, n, { format: THREE.RGFormat, type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: 4 })
+    }
+    const u = this.slopeQuad.material.uniforms, old = this.r.getRenderTarget()
+    u.t.value = tex; u.k.value.set(1 / dx, 1 / dz); u.n.value = n
+    this.r.setRenderTarget(rt); this.slopeQuad.render(this.r); this.r.setRenderTarget(old)
+    this.U[name].value = rt.texture
   }
 
   /** Výšky celé mapy; hotovo, i když služba neodpoví (zůstanou hrubé). */
@@ -83,6 +112,7 @@ export class Land {
     const copy = this.core.slice()
     const { heights } = await this.ask('core', { base: copy, n: N }, [copy.buffer])
     this.core.set(heights); this.coreTex.needsUpdate = true
+    this._slope('uCoreG', this.coreTex, N, this.sx / N, this.sz / N)
     this.fineWait = 0
     this.onChange('height', null)
   }
@@ -90,6 +120,7 @@ export class Land {
   async loadFar(z) {
     const f = this.frame, { heights, photo } = await this.ask('far', { cx: f.cx, cz: f.cz, size: FAR, n: NF, photo: 2048, z })
     this.far.set(heights); this.farTex.needsUpdate = true
+    this._slope('uFarG', this.farTex, NF, FAR / NF, FAR / NF)
     this.farPhoto = this.U.uFarPhoto.value = this._photo(photo)
     this.onChange('far', null)
   }
@@ -157,9 +188,11 @@ export class Land {
         this.fineTex.minFilter = this.fineTex.magFilter = THREE.NearestFilter; this.U.uFineH.value = this.fineTex
       } else this.fineTex.image.data = heights
       this.fineTex.needsUpdate = true
+      this._slope('uFineG', this.fineTex, n, step, step)
       this.U.uFineR.value.set(x0, z0, 1 / step, n)
-      const S = n * step, a = old || this.fine
-      this.onChange('height', [Math.min(x0, a.x0), Math.min(z0, a.z0), Math.max(x0, a.x0) + S, Math.max(z0, a.z0) + S])
+      const S = n * step, a = old || this.fine, e = S * 0.085 // u kraje výřezu se jemné výšky prolínají s hrubými
+      this.onChange('height', [Math.min(x0, a.x0), Math.min(z0, a.z0), Math.max(x0, a.x0) + S, Math.max(z0, a.z0) + S],
+        old && [Math.max(x0, a.x0) + e, Math.max(z0, a.z0) + e, Math.min(x0, a.x0) + S - e, Math.min(z0, a.z0) + S - e])
     } catch (e) { console.warn('jemný reliéf nenačten:', e.message); this.fineWait = performance.now() + 30000 } finally { this.fineBusy = false }
   }
 

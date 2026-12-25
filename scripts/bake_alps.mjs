@@ -8,7 +8,7 @@ import { deflateRawSync } from 'node:zlib'
 import { createRequire } from 'node:module'
 import { mercFrame, latToPx, TERRARIUM_URL, terrariumHeight, IGN_DTM_URL } from '../src/geo.js'
 import { osmTile, OSM_Z } from '../src/osm-tiles.js'
-import { pack8, pack16 } from '../src/gfx/codec.js'
+import { pack8, pack16, calm } from '../src/gfx/codec.js'
 
 const sharp = createRequire(process.env.SHARP_FROM || import.meta.url)('sharp') // jen na přečtení PNG
 const dir = new URL('../public/terrain/', import.meta.url)
@@ -85,8 +85,18 @@ async function osm(n) {
 const save = (name, d) => { const z = deflateRawSync(d, { level: 9 }); writeFileSync(new URL(name, dir), z); console.log(name, (z.length / 1e6).toFixed(2) + ' MB') }
 
 const N = 2048, M = 4096
-const [dtm, back, mnh, o] = await Promise.all([ign(IGN_DTM_URL, N, v => v > 200 && v < 4900), terrarium(N), ign(MNH, M, v => v > -5 && v < 120), osm(M)])
-console.log('IGN pokrývá', (dtm.filter(v => v === v).length / N / N * 100).toFixed(0) + ' % výšek,', (mnh.filter(v => v === v).length / M / M * 100).toFixed(0) + ' % korun')
+const [rawDtm, back, mnh, o] = await Promise.all([ign(IGN_DTM_URL, N * 3, v => v > 200 && v < 4900), terrarium(N), ign(MNH, M, v => v > -5 && v < 120), osm(M)])
+// Služba vrací nejbližší bod bez vyhlazení a v Itálii má zdroj krok jen 25 m → schody.
+// Proto trojnásobná hustota, srovnat řádky (calm) a průměr plochy; bez ojedinělých bodů, které jsou
+// jižně od Mont Blancu až o 1,7 km jinde než jejich okolí.
+const fineDtm = calm(rawDtm, N * 3, 0), dtm = new Float32Array(N * N), nine = new Float32Array(9)
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+  for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) nine[j * 3 + i] = fineDtm[(y * 3 + j) * N * 3 + x * 3 + i]
+  nine.sort()
+  let sum = 0, c = 0
+  for (const v of nine) if (Math.abs(v - nine[4]) < 150) { sum += v; c++ }
+  dtm[y * N + x] = c ? sum / c : NaN
+}
 const h = blend(dtm, back, N, 24)
 let top = 0; for (const v of h) top = Math.max(top, v)
 console.log('nejvyšší bod', top.toFixed(1))

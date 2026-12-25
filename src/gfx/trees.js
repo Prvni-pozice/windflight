@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { lit } from './shading.js'
 import { CANOPY_LIFT } from './ground.js'
+import { touched } from './codec.js'
 
 const CH = 256, STEP = 6.2, MAX = 900
 const rnd = (i, j, k) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k, 1274126177); h = Math.imul(h ^ (h >>> 13), 1103515245); return ((h ^ (h >>> 16)) >>> 0) / 4294967296 }
@@ -47,6 +48,8 @@ function foliageTexture() {
   return t
 }
 
+const smooth01 = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x) }
+
 /** Strom výšky 1 stojící v počátku. Barva vrcholu = zastínění uvnitř koruny. */
 function treeGeometry(kind, dense = 1) {
   const P = [], N = [], T = [], C = [], I = []
@@ -73,8 +76,8 @@ function treeGeometry(kind, dense = 1) {
     }
     for (let i = 0; i < 2; i++) { const a = i * 1.57, d = V(Math.cos(a), 0, Math.sin(a)).multiplyScalar(0.03), n = V(0, 0.8, 0.6); quad([d.clone().negate().setY(0.86), d.clone().setY(0.86), d.clone().setY(1), d.clone().negate().setY(1)], [n, n, n, n], [[0.1, 1], [0.4, 1], [0.4, 0], [0.1, 0]], [0.8, 0.8, 1, 1]) }
   } else { // listnáč: chomáče listí na povrchu několika laloků koruny
-    const lobes = [[0, 0.6, 0, 0.24]]
-    for (let i = 0; i < 11; i++) { const a = i * 2.4 + r(), y = 0.36 + 0.5 * (i / 10), q = Math.sin(Math.min(1, (y - 0.2) / 0.72) * Math.PI) * 0.24; lobes.push([Math.cos(a) * q * (0.7 + r() * 0.5), y, Math.sin(a) * q * (0.7 + r() * 0.5), 0.1 + r() * 0.07]) }
+    const lobes = [[0, 0.58, 0, 0.19]]
+    for (let i = 0; i < 15; i++) { const a = i * 2.4 + r(), y = 0.32 + 0.54 * (i / 14), q = Math.sin(Math.min(1, (y - 0.16) / 0.78) * Math.PI) * 0.27; lobes.push([Math.cos(a) * q * (0.7 + r() * 0.5), y, Math.sin(a) * q * (0.7 + r() * 0.5), 0.085 + r() * 0.06]) }
     const c0 = V(0, 0.5, 0)
     for (const [lx, ly, lz, R] of lobes) for (let i = 0, n = Math.round(R * 105 * dense); i < n; i++) {
       const v = 1 - 2 * (i + 0.5) / n, a = i * 2.39996 + r(), q = Math.sqrt(1 - v * v), d = V(Math.cos(a) * q, v, Math.sin(a) * q)
@@ -82,7 +85,7 @@ function treeGeometry(kind, dense = 1) {
       const x = V(r() - 0.5, r() - 0.5, r() - 0.5).cross(z).normalize(), yv = z.clone().cross(x), h = 0.075 + R * 0.24 + r() * 0.03
       const nn = p.clone().sub(c0).normalize().addScaledVector(d, 0.8).addScaledVector(z, 0.5).normalize(), ao = 0.5 + 0.5 * Math.min(1, Math.max(0, (p.y - 0.28) / 0.5))
       const at = (sx, sy) => p.clone().addScaledVector(x, sx * h).addScaledVector(yv, sy * h)
-      const k = ao * (0.55 + 0.75 * r())
+      const k = ao * (0.6 + 0.6 * r()) * (0.42 + 0.78 * smooth01((v + 0.75) / 1.5)) // každý chomáč má světlý vršek a tmavý spodek
       quad([at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)], [nn, nn, nn, nn], [[0.5, 1], [1, 1], [1, 0], [0.5, 0]], [k * 0.8, k * 0.8, k * 1.1, k * 1.1])
     }
   }
@@ -138,7 +141,7 @@ export class Trees {
     this.quad = new THREE.PlaneGeometry(2, 2)
     this.farMat = lit(new THREE.MeshStandardMaterial({ roughness: 1, alphaTest: 0.42 }), {
       key: 'treefar', ownPosition: true, back: 0.3, uniforms: { uCol: { value: col }, uNor: { value: nor }, uNear: this.uNear, uFar: this.uFar },
-      land: 'landShade(vWorldP)',
+      land: 'landShade(vWorldP) * mix(0.4, 1.0, smoothstep(0.25, 0.85, vQ.y))', // spodek koruny stíní sousedi
       vertHead: 'attribute vec4 aPos; attribute vec4 aTint; uniform vec3 uCam; uniform vec4 uNear; uniform float uFar; varying vec3 vTint; varying vec4 vFr; varying vec2 vQ;',
       head: 'uniform sampler2D uCol, uNor; varying vec3 vTint; varying vec4 vFr; varying vec2 vQ;',
       patch(sh) {
@@ -160,7 +163,7 @@ export class Trees {
           .replace('#include <map_fragment>', /* glsl */`
             vec2 q = clamp(vQ, 0.01, 0.99);
             vec2 q0 = (vec2(vFr.x, vFr.z) + q) / vec2(${FR}.0, 2.0), q1 = q0 + vec2(1.0 / ${FR}.0, 0.0);
-            vec4 tc = mix(texture2D(uCol, q0), texture2D(uCol, q1), vFr.y);
+            vec4 tc = mix(texture2D(uCol, q0, -0.6), texture2D(uCol, q1, -0.6), vFr.y);
             float lod = clamp(float(textureSize(uCol, 0).x) * length(dFdx(q0)) * 0.5, 0.0, 8.0);
             diffuseColor = vec4(tc.rgb / max(tc.a, 0.05) * vTint, tc.a * (1.0 + lod * 0.32));
             float sn = snowAt(vWorldP.y, 1.0, 0.5);
@@ -168,7 +171,8 @@ export class Trees {
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.56, 0.60, 0.66), sn * (0.05 + 0.5 * smoothstep(0.35, 0.95, q.y) * smoothstep(0.06, 0.3, tc.g)) * (1.0 - 0.55 * vFr.z));`)
           .replace('#include <normal_fragment_maps>', /* glsl */`
             vec3 tn = mix(texture2D(uNor, q0), texture2D(uNor, q1), vFr.y).xyz * 2.0 - 1.0;
-            normal = normalize(tn + vec3(0.0, 0.0, 0.15));`)
+            // listí není hladká koule: okraj koruny nesmí zčernat
+            normal = normalize(vec3(tn.xy * 0.62, max(tn.z, 0.0) * 0.6 + 0.4) + (viewMatrix * vec4(0.0, 0.3, 0.0, 0.0)).xyz);`)
       },
     })
 
@@ -207,8 +211,8 @@ export class Trees {
       { const g = (c[0] + 2 * c[1] + c[2]) / 4; for (let q = 0; q < 3; q++) c[q] = g + (c[q] - g) * 0.7 }
       const l = (c[0] + c[1] * 2 + c[2]) / 4 + 1, v = 0.82 + 0.4 * rnd(a, b, 5), lum = Math.min(1.6, Math.max(0.75, l / 62)) * v
       // z fotky jen odstín a trochu jasu; jehličnany do modra, listnáče do žluta
-      const m = lum * (leaf ? 0.32 : 0.5)
-      tint.push(m * (0.55 + 0.45 * c[0] / l) * (leaf ? 0.98 : 1.06), m * (0.55 + 0.45 * c[1] / l) * 0.93, m * (0.55 + 0.45 * c[2] / l) * (leaf ? 0.95 : 0.62), leaf)
+      const m = lum * (leaf ? 0.36 : 0.44)
+      tint.push(m * (0.55 + 0.45 * c[0] / l) * (leaf ? 0.86 : 0.86), m * (0.55 + 0.45 * c[1] / l) * (leaf ? 0.82 : 0.9), m * (0.55 + 0.45 * c[2] / l) * (leaf ? 1.2 : 0.76), leaf)
       const y = w.ground(x, z) - 0.2
       pos.push(x, y, z, h); lo = Math.min(lo, y); hi = Math.max(hi, y + h)
     }
@@ -236,7 +240,9 @@ export class Trees {
       if (!c || c.stale) todo.push([c ? d + 300 : d, key, ci + i, cj + j]) // chybějící mají přednost před přesazením
     }
     todo.sort((a, b) => a[0] - b[0])
+    const t0 = performance.now()
     for (const [, key, i, j] of todo.slice(0, budget)) {
+      if (budget < 5 && performance.now() - t0 > 2.5) break // za letu nejvýš pár milisekund na snímek
       const old = this.chunks.get(key); if (old?.mesh) { this.scene.remove(old.mesh); old.mesh.geometry.dispose(); this.nearPos.x = 1e9 }
       this.chunks.set(key, { ...this._make(i, j), i, j })
     }
@@ -249,7 +255,7 @@ export class Trees {
   }
 
   /** Krajina se v obdélníku změnila (null = všude) → stromy se tam přesadí. */
-  changed(r) { for (const c of this.chunks.values()) if (!r || ((c.i + 1) * CH > r[0] && c.i * CH < r[2] && (c.j + 1) * CH > r[1] && c.j * CH < r[3])) c.stale = true }
+  changed(r, keep) { for (const c of this.chunks.values()) if (touched(r, keep, c.i * CH, c.j * CH, (c.i + 1) * CH, (c.j + 1) * CH)) c.stale = true }
 
   _near(cam, agl) {
     this.nearPos.copy(cam)

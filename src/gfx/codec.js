@@ -68,3 +68,31 @@ export function spline(a, n, u, v) {
     y2 * (x0 * a[i + n - 1] + x1 * a[i + n] + x2 * a[i + n + 1])
 }
 export const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+
+/** Týká se změna v obdélníku r (null = všude) mimo nezměněný vnitřek keep oblasti x0…z1? */
+export function touched(r, keep, x0, z0, x1, z1) {
+  if (!r) return true
+  if (x1 < r[0] || x0 > r[2] || z1 < r[1] || z0 > r[3]) return false
+  return !(keep && x0 > keep[0] && z0 > keep[1] && x1 < keep[2] && z1 < keep[3])
+}
+
+/**
+ * Výšky z IGN: služba je zmenšuje bez vyhlazení a každý čtvrtý řádek posune
+ * → medián tří řádků pod sebou, potom `soft`× vyhlazení 3×3.
+ */
+export function calm(a, n, soft = 1) {
+  const m = new Float32Array(a.length)
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = y * n + x, p = a[y ? i - n : i], q = a[i], r = a[y < n - 1 ? i + n : i]
+    m[i] = p === p && r === r ? Math.max(Math.min(p, q), Math.min(Math.max(p, q), r)) : q
+  }
+  for (let k = 0; k < soft * 2; k++) { // střídavě ve směru x a z
+    const d = k & 1 ? n : 1, src = m.slice()
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const c = k & 1 ? y : x; if (!c || c === n - 1) continue
+      const i = y * n + x, v = (src[i - d] + 2 * src[i] + src[i + d]) / 4
+      if (v === v) m[i] = v
+    }
+  }
+  return m
+}
