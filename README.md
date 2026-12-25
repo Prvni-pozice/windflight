@@ -87,7 +87,10 @@ a znovu načíst stránku (`switchRegion` v `src/regions.js`); odkazem jde
   `ags.cuzk.gov.cz/…/dmr5g/ImageServer` — výřez kolem kluzáku jako LERC.
   DMR 5G je otevřená data (CC BY 4.0, součást ZABAGED – výškopisu); pro
   samotnou službu to ČÚZK výslovně neuvádí, platí totéž co u ortofota
-  (ověřeno 14. 12. 2026). Mimo Česko dlaždice Terrarium v zoomu 13.
+  (ověřeno 14. 12. 2026). Lesy z modelu povrchu DMP téže služby.
+- **Alpy**: výšky a výška porostu © IGN-F (Licence Ouverte 2.0), snímky IGN
+  a © swisstopo, druh porostu ESA WorldCover, obzor Terrarium a EOX.
+- **Obloha a mraky**: @takram/three-atmosphere, three-clouds (MIT).
 - **Budovy a voda**: vektorové dlaždice OpenFreeMap (bez klíče a bez
   limitů, schéma OpenMapTiles), data © přispěvatelé OpenStreetMap (ODbL).
   Požadované znění „OpenFreeMap © OpenMapTiles Data from OpenStreetMap“ je
@@ -98,67 +101,54 @@ a znovu načíst stránku (`switchRegion` v `src/regions.js`); odkazem jde
 - Google Maps a Mapy.cz jsme zavrhli: Google 3D dlaždice jsou placené a
   nedají výškovou mřížku pro fyziku, Mapy.cz chtějí klíč a logo.
 
-## Fotorealistický povrch (10. 12. 2026)
-Cíl: aby krajina vypadala jako v leteckém simulátoru, ne jako malovaná mapa.
-- **Základ** = skutečný snímek celé mapy natažený na terén: v Česku ortofoto
-  ČÚZK, nad Mont Blankem **Sentinel-2 cloudless 2016 © EOX** (CC BY 4.0,
-  jednotně přes tři státy, zapečeno v `public/terrain/chamonix-ortho.jpg`).
-  Když se snímek nenačte, zůstane původní malovaný terén.
-- **Ostré výřezy kolem kluzáku** (`src/photo-patch.js`): do plátna 2048² se
-  průběžně dotahují jemnější dlaždice — A ≈ 3 m/px (6 km), B ≈ 0,75 m/px
-  (1,5 km, jen pod 900 m nad zemí). Shader je míchá přes základ; bílá =
-  bez dat (za hranicí). Česko z ČÚZK, Mont Blanc z IGN (jen Francie).
-  Nízká kvalita žádné, střední jen A, vysoká oba.
-- **Procedurální detail** (`src/detail-tex.js`): zblízka se přes fotku
-  násobí struktura podle druhu povrchu, který shader pozná z barvy snímku
-  (tmavá zeleň = koruny stromů, šedá = skála, zbytek tráva a pole).
-- **Stromy v barvě snímku**: šedá textura × barva fotky pod stromem
-  (`Terrain.photoAt`), nad sněhovou čarou ojíněné.
-- **Sníh** se kreslí v shaderu nad sněhovou čarou (roztřepený okraj, méně
-  na stěnách a pod korunami).
-- Ladění vzhledu fotky po oblastech: `imagery: { gain, sat, lift }`
-  v `src/regions.js` (jas ve vrcholech, sytost, prosvětlení stínů).
-- POUČENÍ: (1) barva z fotky je sRGB — do `Color` přes
-  `setRGB(…, SRGBColorSpace)`, jinak stromy vyjdou bledé; (2) ranní mlha
-  s hladinou „nejnižší bod + 260 m“ zatopila celou nížinu kvůli jedné
-  jámě lomu → bere se desetina nejnižšího terénu (`heightPercentile`);
-  (3) CSS pravidlo pro nízký displej musí být až za základními.
+## Obraz ve verzi 2 (25. 12. 2026)
+Celá grafika je v `src/gfx/`, hra o ní ví jen přes `World` (`world.js`):
+`setDay` (slunce, počasí), `update` (kde je letadlo), `render`. Vznikla
+v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem celá.
+- **Obloha a mraky** (`sky.js`, `weathermap.js`): fyzikální rozptyl světla
+  a objemové mraky z knihoven Takram (MIT). **Mraky = termika hry**: mapa
+  počasí se kreslí z `LiftField.clouds`, takže pod každým kumulem opravdu
+  stoupá. Déšť, cirry a ranní inverze jsou další kanály téže mapy.
+- **Povrch** (`ground.js`): strom dlaždic od z10 do z19, blíž ke kameře
+  ostřejší snímek (ČÚZK / IGN / swisstopo), mimo ně základní snímek mapy
+  a za okrajem obzor 200 km. Když blízké snímky chybí, stáhne se napřed
+  jeden hrubší pro 16 dlaždic, ať popředí nezůstane rozmazané.
+- **Výšky** (`land.js`, `worker.js`): 2048² na celou mapu + jemný výřez
+  kolem letadla (4–6 m). `Terrain.surfaceAt` = tahle viditelná výška, na ní
+  se přistává a naráží; `heightAt` zůstává hrubá mřížka pro termiku, tratě
+  a AI, aby měli všichni stejné podmínky. Sklon pro osvětlení je
+  předpočítaný v textuře (`_slope`), v shaderu stojí jedno čtení.
+- **Lesy** (`trees.js`): stojí tam, kde je vidí model povrchu ČÚZK (v Alpách
+  LiDAR IGN), ve skutečné výšce; barva a druh ze snímku. Blízko 3D, dál
+  obrázky ze čtyř úhlů, nejdál zvednutý terén. Do korun i střech se naráží.
+- **Domy** (`houses.js`): OpenStreetMap, střechy sedlové/valbové, za šera
+  okna. **Stíny**: mraky (`shading.js`), hřebeny a kraje lesů (`sunmask.js`).
+- **Větroně** (`glider-model.js`): pět typů z profilů, kormidla se hýbou
+  podle řízení, v kabině živé budíky.
+- **Kvalita** (`levels.js`): nízká / střední / vysoká / nejvyšší. Sama se
+  volí podle zařízení a plynulosti (`_watchFps`): nejdřív ubere rozlišení,
+  pak stupeň; telefon s rezervou zkusí příště střední.
+- Efekty hry (brány, stuhy stoupáků, vlečky, duha) se kreslí až přes hotový
+  obraz (`fx.js`), aby je nepřebarvila atmosféra.
 
-## Detail kolem kluzáku (14. 12. 2026)
-Všechno, co se drží kolem letadla a dotahuje se za letu. Na snímek to musí
-sedět, proto se umisťuje přes `mercFrame` (`src/geo.js`) — stejným převodem,
-jakým je na terén natažená fotka — ne přes zeměpisnou šířku.
-- **Jemný reliéf** (`src/fine-terrain.js`): výřez 4 km s krokem 8 m
-  (Česko, DMR 5G) / 6 km s krokem 12 m (Mont Blanc, Terrarium). Hrubá síť
-  se pod ním nekreslí (`uFineRect`), k okraji a tam, kde data chybí (za
-  hranicí), se jemné výšky plynule vracejí k hrubým. Jeden dotaz ~200 kB,
-  nový zhruba po kilometru letu.
-- **`Terrain.surfaceAt`** = povrch, který je vidět (jemný, je-li načtený):
-  na něm se přistává a naráží, stojí stromy, domy a popisky. **`heightAt`**
-  zůstává hrubá síť — termika, svahové proudění, tratě a AI pilot s ní
-  počítají stejně pro každého, ať má jakoukoli kvalitu.
-- **Budovy** (`src/buildings.js`, `src/osm-tiles.js`): půdorysy a výšky
-  z OpenStreetMap v dlaždicích 1,6 km (3×3 střední / 4×4 vysoká kvalita).
-  Střechu kreslí letecký snímek promítnutý shora, zdi mají omítku a řady
-  oken; za soumraku se v nich svítí (`uDusk`). Kde mapa výšku nezná, dům má
-  5,5–8,5 m. Po výměně reliéfu se domy i stromy přesadí (`reseat`).
-  Náhradní domky u Chamonix (`scenery.js`) zůstaly jen pro nízkou kvalitu.
-- **Voda** (`src/water-mask.js`): vodní plochy z téže mapy jako maska;
-  shader hladinu srovná, přimíchá odraz oblohy (Fresnel) a nechá na ní
-  třpytit slunce s vlnkami.
-- **Opar podle výšky** (`src/haze.js`): přepisuje sdílený kus shaderu
-  mlhy — hustota klesá s výškou, takže údolí jsou zastřená a hřebeny ostré.
-- **Mraky**: plochá základna, drobné chuchvalce po obvodu, světlo od slunce.
-- **Zvuk** (`src/vario.js`): k variu a hukotu větru přibyl svist kolem
-  kabiny (stoupá s rychlostí), naviják (motor + cvaknutí háku) a dosednutí.
-- **Kvalita**: nízká nic z toho, střední menší okruh. Při „automaticky“
-  hra sama sleze o stupeň, když ani v nejnižším rozlišení 8 s nedrží
-  27 snímků, a zapamatuje si to (`autoQ` v nastavení).
-- Ladění: `?cas=11:00` (UTC) a `?den=6-21` přebijí čas a den pro slunce.
-- NEOVĚŘENO na skutečné grafické kartě ani telefonu — jen v softwarovém
-  vykreslování. Centrum Prahy má ve 4×4 dlaždicích ~34 000 domů
-  (přes milion trojúhelníků a několik MB dlaždic); jestli to telefony
-  utáhnou, ukážou počítadla plynulosti ve statistikách.
+Poučení:
+- ArcGIS (`exportImage`) si výřez **sám roztáhne na čtvercové pixely** →
+  vždy `adjustAspectRatio=false`, jinak je krajina o stovky metrů vedle.
+- IGN zmenšuje výšky bez vyhlazení, každý čtvrtý řádek je posunutý a jižně
+  od Mont Blancu jsou jámy hluboké 1,7 km → `calm()` v `codec.js` a pečení
+  z trojnásobné hustoty.
+- V horách je bílý i sníh, takže „bílá = chybí snímek“ se musí posuzovat
+  z rozmazaného okolí.
+- Vzdálenost mraku v poloviční přesnosti při nízkém slunci přeteče a nebe
+  zčerná (oprava v `sky.js`, `bad`).
+
+Zapečená data: `node scripts/bake_alps.mjs` (výšky, lesy a voda Alp,
+potřebuje `sharp`, viz `SHARP_FROM`), `node scripts/bake_sky.mjs` (tabulky
+oblohy). Do menu se na telefonu stáhne asi 14 MB, za letu dál snímky krajiny.
+
+Ladění (URL): `?kvalita=low|med|high|ultra`, `?cas=8:00` (UTC), `?den=6-21`,
+`?mraky=70&cirry=80&dest=2&vitr=9&inverze=0.9&snih=900`, `?akce=ne`,
+`?debug` → `window.__wf`, `?dev` = hra se krokuje ručně (`__wf.tick(dt)`).
 
 ## Statistiky (14. 12. 2026)
 Anonymní počítadla bez cookies: `src/stats.js` pošle název události,
@@ -211,84 +201,14 @@ připojeného úložiště se nepočítá nic.
 Polára (L/D ~42, min. opadání 0,58 m/s), výměna energie rychlost↔výška,
 zatáčení náklonem (opadání roste), přetažení pod ~60 km/h, snos větrem.
 
-## Grafika (přestavba 8. 8. 2026, ověřená screenshoty)
-- **Světlo**: stínuje jen skutečné slunce. Dřív se stínovalo dvakrát
-  (zapečený hillshade × Lambert) a scéna byla přepálená do sytě zelené.
-- **Barvy terénu**: alpská hypsometrie — sněžná čára i horní hranice lesa
-  jdou výš na jižních svazích (`nz` normály), mezi holemi a skálou je suť.
-- **Okluze oblohy** zapečená z heightmapy (8 směrů do 2,6 km): údolí ztmavne,
-  hřebeny vystoupí. Na sněhu se tlumí — bílý povrch nemá černé stíny.
-- **Vzdušná perspektiva**: FogExp2 v barvě, kterou má i obzor na obloze
-  (uniforma `uHorizon`), takže mezi horami a nebem není šev.
-- **Daleký horizont**: skutečné Alpy do ~120 km, viz `src/far-terrain.js`.
-- **Kumuly** mají plochou základnu a květákový vršek, vlastní shader
-  (vršek svítí, základna šedomodrá) místo průsvitného Lambertu.
-- **Vržené stíny** hřebenů podle skutečné polohy slunce (paprsek nad
-  heightmapou, zapečený do atributu vrcholu) + **stíny kumulů** promítnuté
-  pod slunečním úhlem. Násobí se jen do přímého světla, takže stín zůstává
-  modrý a prokreslený. Stíny mraků zároveň prozrazují, kde je termika.
-- **Post-processing** (jen vysoká kvalita): záře, barevné doladění, FXAA.
-  Pořadí průchodů je zásadní — `OutputPass` za září a před doladěním.
-  Vlastní shadery (obloha, mraky) musí projít stejným tónovým mapováním
-  jako zbytek scény, jinak s efekty vyblednou.
-- **Skutečné pokrytí** (ESA WorldCover 10 m): les roste tam, kde roste,
-  ledovce jsou ledovce, Arve je v údolí vidět. Řídí barvu terénu i to,
-  kam se sázejí stromy. Ledovce mají modravé příčné pruhy trhlin tam,
-  kde tečou (mírný sklon).
-- **Nálada dne** (`src/atmosphere.js`, vše jen vizuální, fyziku nemění):
-  - ranní **inverze** — moře mlhy v údolích (dopoledne, nízké slunce,
-    slabý vítr), dvě šumové hladiny s driftem po větru;
-  - **cirry** podle skutečné vysoké oblačnosti (`cloud_cover_high`);
-  - **dešťové clony** od základny mraků k zemi, když v Chamonix prší
-    (`precipitation`), opřené do větru, s tmavým mrakem nahoře;
-  - **sněžné vlajky** z hřebenů nad ~3750 m při větru ≥ 5 m/s (GPU částice);
-  - **sluneční glare** s ručním zákrytem terénem (za hřebenem zhasne).
-- **Stříbrné lemování mraků**: přes mrak proti slunci prosvítá obrys
-  (rim + protisvětlo ve shaderu mraku, bloom si ho rozzáří).
-- **Pohyblivé stíny mraků**: mapa stínů kumulů se každé ~4 s přepéká,
-  takže stíny plují krajinou s mraky (drift mezi snímky je pod desetinou
-  poloměru stínu — skok není vidět).
-- **Třpyt vody**: sluneční odlesk na Arve a jezerech (třída voda
-  z WorldCoveru, spec ve vlastní větvi Lambert shaderu terénu).
-- **Lens flare duchové**: barevné kotoučky na ose slunce—střed obrazu,
-  svázané s glarem (za hřebenem zhasnou).
-- **Duha**: když prší a slunce je pod ~40°, na protisluneční straně
-  (42° kruh, hory ji zakrývají). Normální průhlednost, ne additive —
-  na syté modré obloze aditivní míchání červenou nevyrobí.
-- **Šťavnatá krajina** (kolo 2 palety): sytější vegetace, velké laloky
-  svěží vs. sušší louky (~1,5 km šum), jižní svahy do teplé žluti a
-  severní chladnější, vřesové fleky nad hranicí lesa, barevná variace
-  stromů per instance (instanceColor), světlejší detailní šum (tmavý
-  špinil barvy), mírně teplejší slunce + vibrance v grade shaderu.
-- **Objem v kumulech** (kolo 3): silueta se odhryzává 3D šumem ve světových
-  metrech (`uErode` v `cloudMaterial`) — jen na obrysu, uvnitř by mrak
-  prosvítal. Stejný šum jde i do barvy, takže chuchvalce mají vlastní
-  světlo a stín.
-- **Tepelné chvění** nad stoupákem (jen vysoká kvalita, `ShimmerShader`
-  v `src/postfx.js`): sloupce dodává `_shimmerCols()` v `main.js` v uv
-  souřadnicích. Vidět je z pár set metrů — uvnitř termiky není proti čemu
-  ho poměřit, z dálky splyne s oparem.
-- **Světla Chamonix** za soumraku (`src/scenery.js`): okna se rozsvítí pod
-  7° výšky slunce, barva je nad jedničkou, aby přetekla do záře.
-- **Kondenzační pás** letadla v hladině (`_buildContrail`): stuha se kreslí
-  celá dopředu a odkrývá ji `uProg`, stáří jí řídí šířku i rozpad.
-- **Zvířený sníh** při průletu pod 26 m nad ledovcem (`src/spray.js`),
-  spouští ho třída pokrytí 70 (trvalý led) nebo výška nad 3 050 m.
-- Ladění bez čekání na počasí (URL): `?cas=8:00` (UTC),
-  `?mraky=70&cirry=80&dest=2&vitr=9&inverze=0.9`, `?debug` → `window.__wf`.
-
 ## Stack a data
-- Vite + Three.js, WebAudio (vario + šum větru). Port dev serveru **5185**.
+- Vite + Three.js, WebAudio (vario + šum větru). Port dev serveru **5189** (verze 1: 5185).
 - Terén: `scripts/fetch_terrain.mjs` (Copernicus GLO-30 z AWS Open Data →
   `public/terrain/chamonix.bin`, Uint16 metry, 640×576).
 - Pokrytí: `scripts/fetch_landcover.mjs` (ESA WorldCover 10 m 2021 →
   `public/terrain/chamonix-cover.bin`, Uint8 třídy na mřížce terénu, 360 kB;
   zmenšuje se většinovým hlasováním, ne průměrem — průměr čísel tříd nedává
   smysl). Chamonix: 35 % tráva, 34 % les, 14 % trvalý sníh a led, 12 % skála.
-- Horizont: `scripts/fetch_far_terrain.mjs` (Copernicus GLO-90, 12 dlaždic →
-  `public/terrain/alps-far.bin`, 384×352, ≈650 m/buňku, 264 kB). Používá
-  stejný přepočet stupňů na metry jako blízká mapa, takže na ni navazuje;
-  uvnitř mapy se zanořuje pod ni, aby nikde neprobleskla.
 - Počasí: Open-Meteo (vítr 850 hPa, oblačnost, teplota), fallback bez API.
 - Slunce dle reálného času (solární výpočet) → termika na osluněných svazích.
 - Žebříček: `api/scores.js` (Vercel KV/Upstash), anti-cheat HMAC token, jen
@@ -323,7 +243,7 @@ tratí nebo v termice. Sprinty mu vycházejí na 3–5 min, velké úkoly na
 Živě na **https://windflight.vercel.app** — Vercel projekt (preset Vite) je
 napojený na GitHub `Prvni-pozice/windflight`, push do `master` = deploy.
 Ovládání náklonem funguje jen tady (DeviceOrientation vyžaduje HTTPS),
-na lokálním dev serveru na portu 5185 naskočí knipl prstem.
+na lokálním dev serveru naskočí knipl prstem.
 
 Žebříček i statistiky potřebují Storage → Upstash Redis (env
 `KV_REST_API_URL/TOKEN`) — lze sdílet stejnou DB jako ostatní hry (vlastní

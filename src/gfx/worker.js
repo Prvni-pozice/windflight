@@ -6,7 +6,7 @@
 import Lerc from 'lerc'
 import { mercFrame, terrariumHeight, TERRARIUM_URL, IMAGERY, elevationUrl, IGN_DTM_URL } from '../geo.js'
 import { osmTile, OSM_Z } from '../osm-tiles.js'
-import { spline, inflate, un8, un16, calm } from './codec.js'
+import { spline, inflate, un8, unHeights, calm } from './codec.js'
 import { buildHouses } from './house-build.js'
 
 let S = null // nastavení mapy: { meta, src, NS }
@@ -79,7 +79,7 @@ const coreAt = (x, z) => spline(core, CN, x / S.meta.widthM * CN - 0.5, z / S.me
 
 async function jobCore({ base, n }) {
   CN = n; core = base
-  if (S.src === 'alps') core = un16(await inflate('/terrain/alps-height.bin'), n)
+  if (S.src === 'alps') core = unHeights(await inflate('/terrain/alps-height.bin'), n)
   else if (S.src === 'dmr5g') {
     const T = 1024, k = n / T, sx = S.meta.widthM / n, sz = S.meta.heightM / n, all = new Float32Array(n * n).fill(NaN), jobs = []
     for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) jobs.push(raster('dmr5g', (i * T + 0.5) * sx, (j * T + 0.5) * sz, sx, sz, T, 0.3).then(a => { for (let y = 0; y < T; y++) all.set(a.subarray(y * T, y * T + T), (j * T + y) * n + i * T) }))

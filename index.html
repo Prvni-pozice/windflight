@@ -160,6 +160,8 @@
       position: fixed; left: 8px; bottom: calc(4px + env(safe-area-inset-bottom, 0)); z-index: 9; pointer-events: none;
       font-size: 0.62rem; color: rgba(255, 255, 255, 0.55); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
     }
+    .overlay:not(.hidden) ~ #terrain-warn, .overlay:not(.hidden) ~ #stall-warn { display: none; }
+    #start-screen:not(.hidden) ~ #attrib { display: none; } /* menu má plný výpis zdrojů */
     .tabs { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 6px; }
     .overlay .tabs button {
       font-size: 0.9rem; font-weight: 600; padding: 8px 16px; border-radius: 999px; box-shadow: none;

@@ -6,7 +6,7 @@ import { THREE, REGIONS, loadTerrain } from './helpers/world.mjs'
 
 const { mercFrame, lonToPx, latToPx } = await import('../src/geo.js')
 const { polygonsOf } = await import('../src/osm-tiles.js')
-const { pack8, pack16, un8, un16, spline, touched, calm } = await import('../src/gfx/codec.js')
+const { pack8, pack16, un8, unHeights, spline, touched, calm } = await import('../src/gfx/codec.js')
 const { Glider, GLIDERS } = await import('../src/glider.js')
 const { fpsBucket } = await import('../src/stats.js')
 const { handleStat, STAT_EVENTS, todayPrague, prevDay } = await import('../api/_lib.js')
@@ -61,7 +61,7 @@ await test('zapečené rastry: zabalit a rozbalit beze ztráty, výšky hladce',
   const N = 64, a = new Uint8Array(N * N), h = new Uint16Array(N * N)
   for (let i = 0; i < a.length; i++) { a[i] = (i * 7919) % 256; h[i] = 5000 + Math.round(4000 * Math.sin(i / 90)) + (i % 13) * 300 }
   assert.deepEqual(un8(pack8(a, N), N), a)
-  const back = un16(pack16(h, N), N)
+  const back = unHeights(pack16(h, N), N)
   for (let i = 0; i < h.length; i++) assert.ok(Math.abs(back[i] - h[i] / 10) < 1e-3)
   const plane = Float32Array.from({ length: N * N }, (_, i) => (i % N) * 2 + Math.floor(i / N) * 3)
   assert.ok(Math.abs(spline(plane, N, 20.3, 31.7) - (20.3 * 2 + 31.7 * 3)) < 1e-3, 'rovina zůstane rovinou')

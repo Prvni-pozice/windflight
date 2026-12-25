@@ -110,7 +110,7 @@ function bodyPaint(S, Z0, ZL, base, acc) {
 const wingPaint = (S, base, acc) => canvasTex(2048, 256, g => {
   const X = s => 1024 + s / (2 * S.half + 0.2) * 2048
   g.fillStyle = base; g.fillRect(0, 0, 2048, 256); g.fillStyle = acc
-  for (const d of [-1, 1]) { const a = X(d * (S.half - 0.95)), b = X(d * (S.half + 0.1)); g.fillRect(Math.min(a, b), 0, Math.abs(b - a), 256); g.fillRect(X(d * (S.half - 1.2)) - 3, 0, 7, 256) }
+  for (const d of [-1, 1]) { const a = X(d * (S.half - 1.5)), b = X(d * (S.half + 0.1)); g.fillRect(Math.min(a, b), 0, Math.abs(b - a), 256); g.fillRect(X(d * (S.half - 1.95)) - 11, 0, 22, 256) }
   if (S.metal) { g.strokeStyle = 'rgba(30,35,45,.22)'; g.lineWidth = 1.6; for (let s = -S.half; s < S.half; s += 0.42) { g.beginPath(); g.moveTo(X(s), 0); g.lineTo(X(s), 256); g.stroke() } }
   g.strokeStyle = 'rgba(40,45,55,.28)'; g.lineWidth = 1.5 // brzdy na horní straně
   for (const d of [-1, 1]) g.strokeRect(X(d * (S.half * 0.42)) - 60, 122, 120, 9)

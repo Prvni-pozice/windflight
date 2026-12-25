@@ -141,7 +141,7 @@ export class Trees {
     this.quad = new THREE.PlaneGeometry(2, 2)
     this.farMat = lit(new THREE.MeshStandardMaterial({ roughness: 1, alphaTest: 0.42 }), {
       key: 'treefar', ownPosition: true, back: 0.3, uniforms: { uCol: { value: col }, uNor: { value: nor }, uNear: this.uNear, uFar: this.uFar },
-      land: 'landShade(vWorldP) * mix(0.4, 1.0, smoothstep(0.25, 0.85, vQ.y))', // spodek koruny stíní sousedi
+      land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 14.0) * mix(0.4, 1.0, smoothstep(0.25, 0.85, vQ.y))', // spodek koruny stíní sousedi
       vertHead: 'attribute vec4 aPos; attribute vec4 aTint; uniform vec3 uCam; uniform vec4 uNear; uniform float uFar; varying vec3 vTint; varying vec4 vFr; varying vec2 vQ;',
       head: 'uniform sampler2D uCol, uNor; varying vec3 vTint; varying vec4 vFr; varying vec2 vQ;',
       patch(sh) {
@@ -178,7 +178,7 @@ export class Trees {
 
     // ── blízké stromy ──
     this.nearMat = lit(new THREE.MeshStandardMaterial({ map, alphaTest: 0.4, vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }), {
-      key: 'treenear', back: 0.3, land: 'landShade(vWorldP)',
+      key: 'treenear', back: 0.3, land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 8.0)',
       patch(sh) { // plochy listí mají světlo podle tvaru koruny, ne podle natočení
         sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.66, 0.72), snowAt(vWorldP.y, 1.0, 0.5) * 0.62 * smoothstep(-0.1, 0.8, (vec4(normal, 0.0) * viewMatrix).y));')
       },
@@ -211,7 +211,7 @@ export class Trees {
       { const g = (c[0] + 2 * c[1] + c[2]) / 4; for (let q = 0; q < 3; q++) c[q] = g + (c[q] - g) * 0.7 }
       const l = (c[0] + c[1] * 2 + c[2]) / 4 + 1, v = 0.82 + 0.4 * rnd(a, b, 5), lum = Math.min(1.6, Math.max(0.75, l / 62)) * v
       // z fotky jen odstín a trochu jasu; jehličnany do modra, listnáče do žluta
-      const m = lum * (leaf ? 0.36 : 0.44)
+      const m = lum * (leaf ? 0.37 : 0.53)
       tint.push(m * (0.55 + 0.45 * c[0] / l) * (leaf ? 0.86 : 0.86), m * (0.55 + 0.45 * c[1] / l) * (leaf ? 0.82 : 0.9), m * (0.55 + 0.45 * c[2] / l) * (leaf ? 1.2 : 0.76), leaf)
       const y = w.ground(x, z) - 0.2
       pos.push(x, y, z, h); lo = Math.min(lo, y); hi = Math.max(hi, y + h)

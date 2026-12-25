@@ -4,13 +4,14 @@
 // z knihoven @takram/three-atmosphere a three-clouds (MIT).
 import * as THREE from 'three'
 import { Effect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode } from 'postprocessing'
-import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyMaterial, SunDirectionalLight } from '@takram/three-atmosphere'
+import { AerialPerspectiveEffect, SkyMaterial, SunDirectionalLight } from '@takram/three-atmosphere'
 import { CloudsEffect } from '@takram/three-clouds'
 import { DataTextureLoader, STBNLoader, parseUint8Array } from '@takram/three-geospatial'
 import { DitheringEffect, LensFlareEffect } from '@takram/three-geospatial-effects'
 import { U } from './shading.js'
 import { WeatherMap, SIZE } from './weathermap.js'
 import { FxPass } from './fx.js'
+import { inflate, un8, un16 } from './codec.js'
 
 const RAD = Math.PI / 180, MAX_COLS = 3
 
@@ -99,11 +100,24 @@ export class Sky {
       Object.assign(t, { minFilter: THREE.LinearMipMapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace, needsUpdate: true })
       return t
     }
+    // tabulky rozptylu světla (scripts/bake_sky.mjs): kanály leží v souboru za sebou
+    const table = async (name, w, h, d) => {
+      const n = w * h * (d || 1), q = un16(await inflate(`${lib}${name}.bin`), w, n / w * 4), a = new Uint16Array(n * 4)
+      for (let c = 0; c < 4; c++) for (let i = 0, o = c * n; i < n; i++) a[i * 4 + c] = q[o + i]
+      const t = d ? new THREE.Data3DTexture(a, w, h, d) : new THREE.DataTexture(a, w, h)
+      Object.assign(t, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, needsUpdate: true })
+      return t
+    }
+    const tables = async () => {
+      const [transmittanceTexture, irradianceTexture, scatteringTexture, singleMieScatteringTexture, higherOrderScatteringTexture] = await Promise.all([table('transmittance', 256, 64), table('irradiance', 64, 16), ...['scattering', 'mie', 'higher'].map(f => table(f, 256, 128, 32))])
+      return { transmittanceTexture, irradianceTexture, scatteringTexture, singleMieScatteringTexture, higherOrderScatteringTexture }
+    }
+    const shape3d = async () => { const { width, height, depth, ...o } = vol(128); return Object.assign(new THREE.Data3DTexture(un8(await inflate(lib + 'shape.bin'), width, height * depth), width, height, depth), o, { needsUpdate: true }) }
     let k = 0; const step = p => p.then(v => { progress(++k / 6); return v })
     const [atm, weather, turb, shape, detail, stbn] = await Promise.all([
-      step(new PrecomputedTexturesLoader({ format: 'exr', combinedScattering: false, higherOrderScattering: true }).setType(this.renderer).loadAsync(lib.slice(0, -1))),
+      step(tables()),
       step(flat('local_weather.png')), step(flat('turbulence.png')),
-      step(L(THREE.Data3DTexture, 'shape.bin', vol(128))), step(L(THREE.Data3DTexture, 'shape_detail.bin', vol(32))),
+      step(shape3d()), step(L(THREE.Data3DTexture, 'shape_detail.bin', vol(32))),
       step(new STBNLoader().loadAsync(lib + 'stbn.bin')),
     ])
     Object.assign(this.skyMat, atm)

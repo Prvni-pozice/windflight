@@ -1,4 +1,4 @@
-// codec.js — zapečené rastry: rozdílové kódování + deflate (viz scripts/bake_alps.mjs).
+// codec.js — zapečené rastry: rozdílové kódování + deflate (scripts/bake_alps.mjs, bake_sky.mjs).
 // Čistá matematika, běží na stránce, ve workeru i v Node.
 export const FAR = 204800 // strana čtverce s obzorem (m), střed = střed mapy
 
@@ -8,49 +8,49 @@ export async function inflate(url) {
   return new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())
 }
 
-export function un8(d, n) {
-  const a = new Uint8Array(n * n)
-  for (let y = 0, i = 0; y < n; y++) {
-    for (let x = 0; x < n; x++, i++) {
-      const p = (x ? a[i - 1] : 0) + (y ? a[i - n] : 0) - (x && y ? a[i - n - 1] : 0)
+export function un8(d, w, h = w) {
+  const a = new Uint8Array(w * h)
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) {
+      const p = (x ? a[i - 1] : 0) + (y ? a[i - w] : 0) - (x && y ? a[i - w - 1] : 0)
       a[i] = d[i] + (p < 0 ? 0 : p > 255 ? 255 : p)
     }
   }
   return a
 }
 
-/** 16 bitů, krok 1/10 m (Alpy mají přes 4 km). */
-export function un16(d, n, step = 10) {
-  const a = new Float32Array(n * n), q = new Uint16Array(n * n), m = n * n
-  for (let y = 0, i = 0; y < n; y++) {
-    for (let x = 0; x < n; x++, i++) {
+export function un16(d, w, h = w) {
+  const q = new Uint16Array(w * h), m = w * h
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) {
       const z = d[i] | d[m + i] << 8, v = (z >>> 1) ^ -(z & 1)
-      q[i] = v + (x ? q[i - 1] : 0) + (y ? q[i - n] : 0) - (x && y ? q[i - n - 1] : 0)
-      a[i] = q[i] / step
+      q[i] = v + (x ? q[i - 1] : 0) + (y ? q[i - w] : 0) - (x && y ? q[i - w - 1] : 0)
     }
   }
-  return a
+  return q
 }
+/** Výšky v krocích po 1/10 m (Alpy mají přes 4 km). */
+export const unHeights = (d, n) => Float32Array.from(un16(d, n), v => v / 10)
 
-export function pack8(a, n) {
-  const d = new Uint8Array(n * n)
-  for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      const i = y * n + x, l = x ? a[i - 1] : 0, u = y ? a[i - n] : 0, c = x && y ? a[i - n - 1] : 0
+export function pack8(a, w, h = w) {
+  const d = new Uint8Array(w * h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, l = x ? a[i - 1] : 0, u = y ? a[i - w] : 0, c = x && y ? a[i - w - 1] : 0
       d[i] = (a[i] - Math.max(0, Math.min(255, l + u - c))) & 255
     }
   }
   return d
 }
 
-export function pack16(a, n) {
-  const d = new Uint8Array(n * n * 2)
-  for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      const i = y * n + x, l = x ? a[i - 1] : 0, u = y ? a[i - n] : 0, c = x && y ? a[i - n - 1] : 0
+export function pack16(a, w, h = w) {
+  const d = new Uint8Array(w * h * 2)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, l = x ? a[i - 1] : 0, u = y ? a[i - w] : 0, c = x && y ? a[i - w - 1] : 0
       let v = (a[i] - (l + u - c)) << 16 >> 16
       v = ((v << 1) ^ (v >> 15)) & 65535 // záporné rozdíly na malá čísla
-      d[i] = v & 255; d[n * n + i] = v >> 8
+      d[i] = v & 255; d[w * h + i] = v >> 8
     }
   }
   return d

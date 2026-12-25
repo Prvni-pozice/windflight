@@ -62,18 +62,18 @@ function measure(o, p, cx, cz) {
     for (let j = Math.ceil((z0 - o.z0) * kz - 0.5); j <= (z1 - o.z0) * kz - 0.5; j++) for (let i = Math.ceil((x0 - o.x0) * kx - 0.5); i <= (x1 - o.x0) * kx - 0.5; i++) if (inside(p, o.x0 + (i + 0.5) / kx, o.z0 + (j + 0.5) / kz)) at(i, j)
     if (!c) at(Math.floor((cx - o.x0) * kx), Math.floor((cz - o.z0) * kz))
   }
-  let h = 0, rgb = null
+  let h = 0, low = 0, rgb = null
   if (o.dsm) {
     const s = [], g = o.ground(cx, cz)
     sample(o.n, i => { if (o.dsm[i] === o.dsm[i]) s.push(o.dsm[i] - g) })
-    if (s.length) { s.sort((a, b) => a - b); h = s[Math.floor(s.length * 0.85)] }
+    if (s.length) { s.sort((a, b) => a - b); h = s[Math.floor(s.length * 0.85)]; low = s[Math.floor(s.length * 0.3)] }
   }
   if (o.col) {
     const c = [[], [], []]
     sample(o.pn, i => { for (let k = 0; k < 3; k++) c[k].push(o.col[i * 4 + k]) })
     if (c[0].length) rgb = c.map(a => { a.sort((x, y) => x - y); return a[Math.floor(a.length * 0.6)] })
   }
-  return { h, rgb }
+  return { h, low, rgb }
 }
 
 function house(out, o, p, holes, area, cx, cz, osmH, church) {
@@ -82,6 +82,8 @@ function house(out, o, p, holes, area, cx, cz, osmH, church) {
   for (const [x, z] of p) { const g = o.ground(x, z); base = Math.min(base, g); top = Math.max(top, g); R = Math.max(R, Math.hypot(x - cx, z - cz)) }
   const s = measure(o, p, cx, cz)
   let H = s.h > 2.2 && s.h < 95 ? s.h : osmH > 5.01 ? osmH : 5.5 + rnd * 2.5
+  // chata pod stromy: model povrchu měří koruny (nad 32 m už to jsou skutečné věže)
+  if (!church && osmH < 12 && H > 11 && H < 32 && (area < 160 || s.low < H * 0.55)) H = area >= 160 && s.low > 2.2 ? s.low : 5.5 + rnd * 2.5
   if (osmH > 12 && H < osmH * 0.6) H = osmH // vysoký dům, který model povrchu ještě nezná
   H = Math.max(2.6, H)
   const wc = PL[Math.floor(rnd * 997) % PL.length], wk = 0.72 + 0.2 * hash(cz, cx), wallC = wc.map(v => v * wk)

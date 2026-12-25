@@ -68,6 +68,7 @@ const NORMAL = /* glsl */`
   { // most přes řeku je na snímku světlý a šedý → není to hladina
     float hi = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), lo = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
     wfWater *= 1.0 - smoothstep(0.16, 0.3, hi) * (1.0 - smoothstep(0.25, 0.5, (hi - lo) / hi));
+    wfWater *= 1.0 - 0.9 * snowAt(vWorldP.y, 1.0, 0.5); // nad sněhovou čarou jsou rybníky zamrzlé
   }
   float wfCan = wfS.r * 51.0;
   float wfWood = smoothstep(2.0, 6.0, wfCan);
@@ -191,7 +192,7 @@ export class Ground {
               float sn = snowAt(vWorldP.y, wfUp, texture2D(uNoise, vWorldP.xz / 410.0).b) * (1.0 - wfWater) * (1.0 - 0.45 * wfWood);
               if (sn > 0.0) {
                 float gr = texture2D(uNoise, vWorldP.xz / 38.0).b, l0 = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.70, 0.74, 0.80) * (0.86 + 0.2 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)), sn);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.77, 0.81, 0.87) * (0.88 + 0.16 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)), sn);
                 roughnessFactor = mix(roughnessFactor, 0.55, sn);
               }
             }
@@ -208,7 +209,7 @@ export class Ground {
     this.group.remove(n.mesh); this.pool.push(n.mesh); n.mesh = null
   }
 
-  /** Snímek dlaždice, nebo nejbližšího předka, který už ho má. */
+  /** Snímek dlaždice, nebo nejbližšího předka, který už ho má. Vrací, o kolik stupňů je hrubší. */
   _photo(n) {
     const u = n.mesh.material.userData.u
     let z = n.z, x = n.x, y = n.y
@@ -217,18 +218,19 @@ export class Ground {
       if (p?.tex) {
         if (u.src !== p) { u.src = p; u.uPhoto.value = p.tex; u.uPhotoRect.value.set(p.ox, p.oz, 1 / p.sx, 1 / p.sz); u.uPhotoKind.value = p.kind }
         p.seen = this.frame
-        return
+        return n.z - z
       }
       z--; x >>= 1; y >>= 1
     }
     // žádný předek snímek nemá: uvnitř mapy základní, jinak obzor
     const f = this.frameOf, e = 1, inside = n.ox > -e && n.oz > -e && n.ox + n.sx < f.sx + e && n.oz + n.sz < f.sz + e
-    if (u.src === inside && u.ver === this.land.farPhoto) return
+    if (u.src === inside && u.ver === this.land.farPhoto) return 9
     u.src = inside; u.ver = this.land.farPhoto
     u.uPhoto.value = inside ? this.land.basePhoto : this.land.farPhoto
     u.uPhotoKind.value = inside ? this.shared.uBaseKind.value : 3
     if (inside) u.uPhotoRect.value.set(0, 0, 1 / f.sx, 1 / f.sz)
     else u.uPhotoRect.value.set(f.cx - FAR / 2, f.cz - FAR / 2, 1 / FAR, 1 / FAR)
+    return 9
   }
 
   _want(n, d) {
@@ -296,20 +298,21 @@ export class Ground {
     this.frustum.setFromProjectionMatrix(this._m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     const q = this.detail
     const draw = new Set()
-    const visit = (z, x, y) => {
+    const visit = (z, x, y, up, up2) => { // up2 = dlaždice o dva stupně výš
       const n = this._node(z, x, y)
       const vis = this.frustum.intersectsBox(n.box)
       const d = n.box.distanceToPoint(cam)
       n.seen = this.frame
       if (z < this.maxZoom && d < n.size * q) {
-        for (let k = 0; k < 4; k++) visit(z + 1, x * 2 + (k & 1), y * 2 + (k >> 1))
+        for (let k = 0; k < 4; k++) visit(z + 1, x * 2 + (k & 1), y * 2 + (k >> 1), n, up)
         return
       }
       if (!vis) return
       this._want(n, d)
       draw.add(n)
       if (!n.mesh) this._mesh(n)
-      this._photo(n)
+      // hodně hrubé → napřed jeden snímek pro 16 dlaždic, ať popředí nezůstane rozmazané
+      if (this._photo(n) > 2 && up2) this._want(up2, up2.box.distanceToPoint(cam))
     }
     for (const [z, x, y] of this.roots) visit(z, x, y)
     for (const n of this.nodes.values()) {
