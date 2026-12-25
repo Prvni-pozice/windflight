@@ -30,7 +30,8 @@
       -webkit-tap-highlight-color: transparent;
     }
     canvas { display: block; }
-    #view { position: fixed; top: 0; left: 0; }
+    #view { position: fixed; top: 0; left: 0; opacity: 0; transition: opacity 0.7s; }
+    body.drawn #view { opacity: 1; }
     /* Safari na iPhonu schová lištu, jen když se posouvá celá stránka → dokument
        je tam vyšší než displej (fullscreen.js); hra sama se posouvat nenechá */
     html.ios-bar, html.ios-bar body { height: auto; overflow: visible; touch-action: pan-y; }
@@ -495,6 +496,11 @@
     <div class="chips" id="region-chips"></div>
     <div class="row-selects">
       <select id="glider-sel" aria-label="Kluzák"></select>
+      <select id="season-sel" aria-label="Počasí a roční období">
+        <option value="dnes">🌤 Dnešní počasí</option>
+        <option value="leto">☀️ Léto</option>
+        <option value="zima">❄️ Zima</option>
+      </select>
     </div>
     <div class="task-cards" id="task-cards">
       <button class="task-card" data-task="sprint"><span>⚡ Sprint</span><small></small><span class="tc-best"></span></button>

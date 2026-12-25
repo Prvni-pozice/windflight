@@ -50,8 +50,9 @@ export class UI {
     this.boardType = o.taskType
 
     $('start-sub').textContent = `Větroněm ${this.region.title}`
-    $('weather-line').textContent = o.weatherLabel
-    this.weatherLabel = o.weatherLabel
+    const season = $('season-sel')
+    season.value = o.season
+    season.addEventListener('change', () => o.onSeason(season.value))
     this._attribution()
 
     const on = (id, fn) => $(id).addEventListener('click', fn)
@@ -778,6 +779,10 @@ export class UI {
 
   /** „Letíš nad: Louny“ — jméno obce pod křídlem (prázdné = nic). */
   setOver(name) { $('over-place').textContent = name ? `📍 ${name}` : '' }
+
+  setWeather(text) {
+    $('weather-line').textContent = this.weatherLabel = text
+  }
 
   setEvent(text) {
     const box = $('event-box')

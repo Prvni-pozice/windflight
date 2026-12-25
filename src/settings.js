@@ -13,6 +13,7 @@ const DEFAULTS = {
   controlMode: 'tilt',  // 'tilt' | 'touch'
   camera: 'chase',      // 'chase' | 'cockpit'
   quality: 'auto',      // 'auto' | 'low' | 'med' | 'high' | 'ultra'
+  season: 'dnes',       // 'dnes' = skutečné počasí | 'leto' | 'zima' (viz SEASONS ve weather.js)
 }
 
 let cache = null

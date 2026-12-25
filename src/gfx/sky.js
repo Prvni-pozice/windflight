@@ -59,6 +59,35 @@ class HeatEffect extends Effect {
 const cumulus = (o = {}) => ({ channel: 'r', altitude: 1500, height: 750, densityScale: 0.2, shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35, coverageFilterWidth: 0.6, shadow: true, ...o })
 const none = channel => ({ channel, height: 0, densityScale: 0 })
 
+/** Stáhne tabulky světla a tvary mraků. Na mapě ani na grafice nezávisí → volá se hned při startu. */
+export async function skyFiles() {
+  const lib = '/lib/'
+  const L = (Cls, url, o) => new DataTextureLoader(Cls, parseUint8Array, o).loadAsync(lib + url)
+  const vol = n => ({ width: n, height: n, depth: n, format: THREE.RedFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, wrapR: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace })
+  const flat = async url => {
+    const t = await new THREE.TextureLoader().loadAsync(lib + url)
+    Object.assign(t, { minFilter: THREE.LinearMipMapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace, needsUpdate: true })
+    return t
+  }
+  // tabulky rozptylu světla (scripts/bake_sky.mjs): kanály leží v souboru za sebou
+  const table = async (name, w, h, d) => {
+    const n = w * h * (d || 1), q = un16(await inflate(`${lib}${name}.bin`), w, n / w * 4), a = new Uint16Array(n * 4)
+    for (let c = 0; c < 4; c++) for (let i = 0, o = c * n; i < n; i++) a[i * 4 + c] = q[o + i]
+    const t = d ? new THREE.Data3DTexture(a, w, h, d) : new THREE.DataTexture(a, w, h)
+    Object.assign(t, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, needsUpdate: true })
+    return t
+  }
+  const tables = async () => {
+    const [transmittanceTexture, irradianceTexture, scatteringTexture, singleMieScatteringTexture, higherOrderScatteringTexture] = await Promise.all([table('transmittance', 256, 64), table('irradiance', 64, 16), ...['scattering', 'mie', 'higher'].map(f => table(f, 256, 128, 32))])
+    return { transmittanceTexture, irradianceTexture, scatteringTexture, singleMieScatteringTexture, higherOrderScatteringTexture }
+  }
+  const shape3d = async () => { const { width, height, depth, ...o } = vol(128); return Object.assign(new THREE.Data3DTexture(un8(await inflate(lib + 'shape.bin'), width, height * depth), width, height, depth), o, { needsUpdate: true }) }
+  const [atm, weather, turb, shape, detail, stbn] = await Promise.all([
+    tables(), flat('local_weather.png'), flat('turbulence.png'), shape3d(), L(THREE.Data3DTexture, 'shape_detail.bin', vol(32)), new STBNLoader().loadAsync(lib + 'stbn.bin'),
+  ])
+  return { atm, weather, turb, shape, detail, stbn }
+}
+
 export class Sky {
   /** @param frame viz frame.js; opt = úroveň kvality (levels.js) */
   constructor(renderer, scene, fxScene, camera, frame, opt) {
@@ -91,39 +120,12 @@ export class Sky {
     this.envDir = new THREE.Vector3(); this.envPower = 1.1
   }
 
-  async load(progress = () => {}) {
-    const lib = '/lib/'
-    const L = (Cls, url, o) => new DataTextureLoader(Cls, parseUint8Array, o).loadAsync(lib + url)
-    const vol = n => ({ width: n, height: n, depth: n, format: THREE.RedFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, wrapR: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace })
-    const flat = async url => {
-      const t = await new THREE.TextureLoader().loadAsync(lib + url)
-      Object.assign(t, { minFilter: THREE.LinearMipMapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace, needsUpdate: true })
-      return t
-    }
-    // tabulky rozptylu světla (scripts/bake_sky.mjs): kanály leží v souboru za sebou
-    const table = async (name, w, h, d) => {
-      const n = w * h * (d || 1), q = un16(await inflate(`${lib}${name}.bin`), w, n / w * 4), a = new Uint16Array(n * 4)
-      for (let c = 0; c < 4; c++) for (let i = 0, o = c * n; i < n; i++) a[i * 4 + c] = q[o + i]
-      const t = d ? new THREE.Data3DTexture(a, w, h, d) : new THREE.DataTexture(a, w, h)
-      Object.assign(t, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, needsUpdate: true })
-      return t
-    }
-    const tables = async () => {
-      const [transmittanceTexture, irradianceTexture, scatteringTexture, singleMieScatteringTexture, higherOrderScatteringTexture] = await Promise.all([table('transmittance', 256, 64), table('irradiance', 64, 16), ...['scattering', 'mie', 'higher'].map(f => table(f, 256, 128, 32))])
-      return { transmittanceTexture, irradianceTexture, scatteringTexture, singleMieScatteringTexture, higherOrderScatteringTexture }
-    }
-    const shape3d = async () => { const { width, height, depth, ...o } = vol(128); return Object.assign(new THREE.Data3DTexture(un8(await inflate(lib + 'shape.bin'), width, height * depth), width, height, depth), o, { needsUpdate: true }) }
-    let k = 0; const step = p => p.then(v => { progress(++k / 6); return v })
-    const [atm, weather, turb, shape, detail, stbn] = await Promise.all([
-      step(tables()),
-      step(flat('local_weather.png')), step(flat('turbulence.png')),
-      step(shape3d()), step(L(THREE.Data3DTexture, 'shape_detail.bin', vol(32))),
-      step(new STBNLoader().loadAsync(lib + 'stbn.bin')),
-    ])
+  /** @param files výsledek skyFiles() */
+  build({ atm, weather, ...tex }) {
     Object.assign(this.skyMat, atm)
     this.light.transmittanceTexture = atm.transmittanceTexture
     this.map = new WeatherMap(this.renderer, this.frame, weather)
-    this._compose(atm, { turb, shape, detail, stbn })
+    this._compose(atm, tex)
   }
 
   _compose(atm, t) {
@@ -227,7 +229,7 @@ export class Sky {
   }
 
   /** Zataženo (0–1): míň přímého slunce, víc rozptýleného světla. */
-  setOvercast(k) { this.light.intensity = 1 - 0.72 * k; this.envPower = 1.1 + 0.8 * k }
+  setOvercast(k) { this.light.intensity = 1 - 0.72 * k; this.scene.environmentIntensity = this.envPower = 1.1 + 0.8 * k }
 
   /** Chvění nad zdroji termiky: cols [{x, y, r, h, s}] v souřadnicích obrazu. */
   setThermals(cols, time) {

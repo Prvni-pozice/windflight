@@ -8,10 +8,9 @@ import * as THREE from 'three'
 import { mercFrame, latToPx } from './geo.js'
 
 export class Terrain {
-  /** Načte zapečený Chamonix: public/terrain/chamonix.{json,bin} + pokrytí. */
-  static async loadBaked() {
-    const [meta, buf, cover] = await Promise.all([
-      fetch('/terrain/chamonix.json').then(r => r.json()),
+  /** Načte zapečený Chamonix: public/terrain/chamonix.bin + pokrytí. @param meta chamonix.json */
+  static async loadBaked(meta) {
+    const [buf, cover] = await Promise.all([
       fetch('/terrain/chamonix.bin').then(r => r.arrayBuffer()),
       // pokrytí je nepovinné — bez něj se barví jen podle výšky a sklonu
       fetch('/terrain/chamonix-cover.bin')

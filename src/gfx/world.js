@@ -13,10 +13,9 @@ import { Sky } from './sky.js'
 import { U } from './shading.js'
 import { LEVELS } from './levels.js'
 
-const late = (p, ms) => Promise.race([p, new Promise((_, bad) => setTimeout(() => bad(new Error('trvá moc dlouho')), ms))])
-
 export class World {
-  constructor(terrain, alps, level) {
+  /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null */
+  constructor(terrain, level, crew, core) {
     this.terrain = terrain; this.level = level; this.scale = 1; this.onHeight = () => {}
     const L = LEVELS[level]
     const r = this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false, stencil: false })
@@ -25,22 +24,20 @@ export class World {
     r.domElement.id = 'view'; document.body.prepend(r.domElement)
     this.scene = new THREE.Scene(); this.fxScene = new THREE.Scene()
     this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1, 3e5)
-    this.land = terrain.land = new Land(terrain, r, { src: alps ? 'alps' : 'dmr5g', surf: L.surf })
+    this.land = terrain.land = new Land(terrain, r, { crew, core, surf: L.surf })
     this.sky = new Sky(r, this.scene, this.fxScene, this.camera, this.land.frame, L)
     terrain.obstacleAt = (x, z) => this.obstacleAt(x, z)
-    this.alps = alps; this._mapT = 9
+    this._mapT = 9
   }
 
-  /** Stáhnout základ. Bez přesných výšek nebo obzoru se dá letět, bez oblohy ne. */
-  async load(progress = () => {}) {
-    const soft = (p, what, ms) => late(p, ms).catch(e => console.warn(`${what} nenačteno:`, e.message))
-    let n = 0; const total = this.alps ? 4 : 3, step = p => p.then(v => { progress(++n / total); return v })
-    await Promise.all([
-      step(this.sky.load()),
-      step(soft(this.land.loadCore(), 'přesné výšky', 25000)),
-      step(soft(this.land.loadFar(LEVELS[this.level].far), 'obzor', 25000)),
-      this.alps && step(soft(this.land.loadBaked(), 'lesy', 25000)),
-    ])
+  /**
+   * Postavit krajinu. Čeká se jen na oblohu; obzor (a nad obcemi přesné výšky)
+   * se doplní, jakmile dorazí, a když nedorazí, dá se letět i bez nich.
+   * @param o { sky: slib skyFiles(), far: slib askFar() }
+   */
+  async load({ sky, far }) {
+    const soft = (p, what) => p.catch(e => console.warn(`${what} nenačteno:`, e.message))
+    this.sky.build(await sky)
     const { scene, land, renderer } = this
     this.ground = new Ground(scene, land, renderer)
     this.houses = new Houses(scene, land)
@@ -53,6 +50,7 @@ export class World {
       this.trees.changed(rect, keep)
       if (what === 'height') { this.houses.moved(rect, keep); this.onHeight() }
     }
+    soft(land.loadCore(), 'přesné výšky'); soft(land.loadFar(far), 'obzor')
   }
 
   /** @param o { sunDir, elev (skutečná výška slunce), weather, base (základna mraků), fog, snowLine } */
@@ -66,7 +64,7 @@ export class World {
     this.sky.setSun(o.sunDir)
     this.sky.setOvercast(cc * cc)
     this.houses.uDusk.value = Math.max(0, Math.min(1, (7 - o.elev) / 11))
-    if (o.snowLine != null) { U.uSnowLine.value = o.snowLine; U.uSnow.value = 0.94 }
+    U.uSnowLine.value = o.snowLine ?? 99999; U.uSnow.value = o.snowLine == null ? 0 : 0.94
     this.mask.update(this.sky.sun, true)
   }
 
@@ -137,7 +135,7 @@ export class World {
     this.renderer.info.reset(); this.sky.render(dt, focus)
   }
 
-  /** Před startem: doplnit stromy, domy a snímky v okolí, ať se neskládají před očima. */
+  /** Urychlit doplnění stromů, domů a snímků v okolí (běží za menu, let na to nečeká). */
   async warm(focus, ms = 4000) {
     const t = performance.now(), cam = this.camera
     cam.updateMatrixWorld()

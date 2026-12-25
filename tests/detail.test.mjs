@@ -2,11 +2,13 @@
 // rozklad budov z mapových dlaždic, převod metrů mapy ↔ Mercator a
 // anonymní počítadla. Spuštění: node tests/detail.test.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { inflateRawSync } from 'node:zlib'
 import { THREE, REGIONS, loadTerrain } from './helpers/world.mjs'
 
 const { mercFrame, lonToPx, latToPx } = await import('../src/geo.js')
 const { polygonsOf } = await import('../src/osm-tiles.js')
-const { pack8, pack16, un8, unHeights, spline, touched, calm } = await import('../src/gfx/codec.js')
+const { pack8, pack16, un8, unHeights, spline, touched, calm, FAR, FAR_STEP } = await import('../src/gfx/codec.js')
 const { Glider, GLIDERS } = await import('../src/glider.js')
 const { fpsBucket } = await import('../src/stats.js')
 const { handleStat, STAT_EVENTS, todayPrague, prevDay } = await import('../api/_lib.js')
@@ -139,6 +141,26 @@ await test('po posunu jemného výřezu se přesazuje jen to, co se opravdu změ
   assert.equal(touched(r, keep, 2000, 2000, 2256, 2256), false, 'uvnitř beze změny')
   assert.equal(touched(r, keep, 900, 2000, 1156, 2256), true, 'na hraně')
   assert.equal(touched(r, undefined, 2000, 2000, 2256, 2256), true, 'první výřez')
+})
+
+await test('každá předvolba má zapečenou krajinu a ta sedí na svou mapu', () => {
+  const read = f => inflateRawSync(readFileSync(new URL('../public/terrain/' + f, import.meta.url)))
+  for (const r of REGIONS) {
+    const file = r.source === 'baked' ? r.id : 'cz-' + r.id, t = loadTerrain(r), N = 2048, NF = 1024
+    const h = unHeights(read(file + '-height.bin'), N), far = unHeights(read(file + '-far.bin'), NF, FAR_STEP)
+    const off = [], offFar = []
+    for (let j = 40; j < N; j += 97) for (let i = 40; i < N; i += 97) {
+      const x = (i + 0.5) / N * t.sizeX, z = (j + 0.5) / N * t.sizeZ, u = Math.floor(((x - t.sizeX / 2) / FAR + 0.5) * NF), v = Math.floor(((z - t.sizeZ / 2) / FAR + 0.5) * NF)
+      off.push(Math.abs(h[j * N + i] - t.heightAt(x, z))); offFar.push(Math.abs(far[v * NF + u] - t.heightAt(x, z)))
+    }
+    const mid = a => a.sort((x, y) => x - y)[a.length >> 1]
+    assert.ok(mid(off) < 12 && mid(offFar) < 60, `${r.id}: výšky ${mid(off).toFixed(1)} m, obzor ${mid(offFar).toFixed(1)} m vedle`)
+    assert.ok(readFileSync(new URL(`../public/terrain/${file}-far.jpg`, import.meta.url)).length > 2e5)
+    for (let b = 0; b < 64; b++) {
+      if (r.source !== 'baked' && !((b & 7) % 7 && (b >> 3) % 7)) continue // okraj českých map se dotahuje živě
+      assert.equal(read(`${file}-surf/${b}.bin`).length, 2.25 * 512 * 512, `${r.id} blok ${b}`)
+    }
+  }
 })
 
 void THREE

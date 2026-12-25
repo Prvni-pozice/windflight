@@ -1,4 +1,4 @@
-// codec.js — zapečené rastry: rozdílové kódování + deflate (scripts/bake_alps.mjs, bake_sky.mjs).
+// codec.js — zapečené rastry: rozdílové kódování + deflate (scripts/bake_*.mjs).
 // Čistá matematika, běží na stránce, ve workeru i v Node.
 export const FAR = 204800 // strana čtverce s obzorem (m), střed = střed mapy
 
@@ -29,8 +29,9 @@ export function un16(d, w, h = w) {
   }
   return q
 }
-/** Výšky v krocích po 1/10 m (Alpy mají přes 4 km). */
-export const unHeights = (d, n) => Float32Array.from(un16(d, n), v => v / 10)
+/** Výšky v krocích po 1/k m: mapa 1/10 m, obzor stačí po půl metru. */
+export const unHeights = (d, n, k = 10) => Float32Array.from(un16(d, n), v => v / k)
+export const FAR_STEP = 2
 
 export function pack8(a, w, h = w) {
   const d = new Uint8Array(w * h)

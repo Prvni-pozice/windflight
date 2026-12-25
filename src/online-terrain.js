@@ -24,7 +24,7 @@ function loadImage(url, timeoutMs = 15000) {
 }
 
 /** Stáhne dlaždice s omezeným souběhem; chybějící vrací null. */
-async function loadTiles(urlOf, range, z, onTile, retries = 1) {
+async function loadTiles(urlOf, range, z, retries = 1) {
   const jobs = []
   for (let ty = range.y0; ty <= range.y1; ty++) {
     for (let tx = range.x0; tx <= range.x1; tx++) jobs.push({ tx, ty, img: null })
@@ -36,7 +36,6 @@ async function loadTiles(urlOf, range, z, onTile, retries = 1) {
       for (let a = 0; a <= retries && !job.img; a++) {
         try { job.img = await loadImage(urlOf(z, job.tx, job.ty)) } catch { /* zkusit znovu / vynechat */ }
       }
-      if (onTile) onTile()
     }
   }
   await Promise.all(Array.from({ length: 8 }, worker))
@@ -44,9 +43,9 @@ async function loadTiles(urlOf, range, z, onTile, retries = 1) {
 }
 
 /** Výšky z dlaždic Terrarium převzorkované na herní mřížku. */
-async function heightsFromTiles(bbox, z, gw, gh, onTile) {
+async function heightsFromTiles(bbox, z, gw, gh) {
   const range = tileRange(bbox, z)
-  const tiles = await loadTiles(TERRARIUM_URL, range, z, onTile, 2)
+  const tiles = await loadTiles(TERRARIUM_URL, range, z, 2)
   if (tiles.some(t => !t.img)) throw new Error('Výšková data se nepodařilo stáhnout')
   const w = (range.x1 - range.x0 + 1) * 256, h = (range.y1 - range.y0 + 1) * 256
   const cv = document.createElement('canvas')
@@ -60,7 +59,7 @@ async function heightsFromTiles(bbox, z, gw, gh, onTile) {
 }
 
 /** Letecký snímek oblasti do jednoho plátna (bílá = bez dat). */
-async function orthoCanvas(bbox, z, urlOf, onTile) {
+async function orthoCanvas(bbox, z, urlOf) {
   const range = tileRange(bbox, z)
   const px0 = lonToPx(bbox.lon0, z), px1 = lonToPx(bbox.lon1, z)
   const py0 = latToPx(bbox.lat1, z), py1 = latToPx(bbox.lat0, z)
@@ -69,7 +68,7 @@ async function orthoCanvas(bbox, z, urlOf, onTile) {
   const ctx = cv.getContext('2d', { willReadFrequently: true })
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, cv.width, cv.height)
-  const tiles = await loadTiles(urlOf, range, z, onTile)
+  const tiles = await loadTiles(urlOf, range, z)
   let ok = 0
   for (const t of tiles) {
     if (!t.img) continue
@@ -80,26 +79,24 @@ async function orthoCanvas(bbox, z, urlOf, onTile) {
 }
 
 /**
- * Snímek zmenšený na mřížku terénu:
- *  cover — pokrytí odhadnuté z barvy: 0 = bez snímku (za hranicí), 10 = les
- *          (tmavá zeleň), 30 = ostatní. Les řídí, kde stojí 3D stromy.
- *  rgb   — barva snímku v každé buňce (stromy se obarví podle fotky pod sebou)
+ * Pokrytí odhadnuté z barvy snímku zmenšeného na mřížku terénu: 0 = bez snímku
+ * (za hranicí), 10 = les (tmavá zeleň), 30 = ostatní.
  */
-function gridFromPhoto(cv, gw, gh) {
+function coverFromPhoto(cv, gw, gh) {
   const small = document.createElement('canvas')
   small.width = gw; small.height = gh
   const ctx = small.getContext('2d', { willReadFrequently: true })
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(cv, 0, 0, gw, gh)
   const px = ctx.getImageData(0, 0, gw, gh).data
-  const cover = new Uint8Array(gw * gh), rgb = new Uint8Array(gw * gh * 3)
+  const cover = new Uint8Array(gw * gh)
   for (let i = 0; i < gw * gh; i++) {
     const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2]
-    rgb[i * 3] = r; rgb[i * 3 + 1] = g; rgb[i * 3 + 2] = b
     if (r > 243 && g > 243 && b > 243) { cover[i] = 0; continue }
     const lum = 0.3 * r + 0.59 * g + 0.11 * b
     cover[i] = (lum < 78 && g >= r && g > b + 4) ? 10 : 30
   }
+  if (!cover.includes(0)) return cover
   // Okraj snímku (státní hranice) rozšířit o dvě buňky dovnitř: barva vrcholu
   // se mezi buňkami prolíná, textura končí ostře — bez toho po hranici běžela
   // přesvícená bílá linka.
@@ -115,21 +112,21 @@ function gridFromPhoto(cv, gw, gh) {
       }
     }
   }
-  return { cover: out, rgb }
+  return out
 }
 
 /**
  * Základní snímek celé mapy: zapečený soubor z vlastního hostingu
  * (předvolby, viz scripts/bake_ortho.py), jinak složený z dlaždic.
- * @returns { ortho: plátno | null, cover, rgb }
+ * @param orthoZ zoom skládaného snímku
+ * @returns { ortho: plátno | null, cover }
  */
-export async function loadPhoto(region, meta, { onProgress = () => {}, orthoZ = 13 } = {}) {
+export async function loadPhoto(region, meta, orthoZ = 13) {
   const im = region.imagery
-  if (!im) return { ortho: null, cover: null, rgb: null }
+  if (!im) return { ortho: null, cover: null }
   let ortho = null
   if (!region.custom) {
     try {
-      onProgress('Načítám leteckou mapu…')
       const file = region.source === 'baked' ? region.id : `cz-${region.id}`
       const img = await loadImage(`/terrain/${file}-ortho.jpg`, 30000)
       ortho = document.createElement('canvas')
@@ -139,24 +136,19 @@ export async function loadPhoto(region, meta, { onProgress = () => {}, orthoZ = 
   }
   if (!ortho && IMAGERY[im.base] && im.base !== 's2') {
     try {
-      let n = 0
-      const r = tileRange(meta, orthoZ)
-      const total = (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1)
-      ortho = await orthoCanvas(meta, orthoZ, IMAGERY[im.base].url,
-        () => onProgress(`Načítám leteckou mapu… ${++n}/${total}`))
+      ortho = await orthoCanvas(meta, orthoZ, IMAGERY[im.base].url)
     } catch (e) { console.warn('ortofoto nenačteno:', e) }
   }
-  if (!ortho) return { ortho: null, cover: null, rgb: null }
-  return { ortho, ...gridFromPhoto(ortho, meta.gw, meta.gh) }
+  if (!ortho) return { ortho: null, cover: null }
+  return { ortho, cover: region.source === 'baked' ? null : coverFromPhoto(ortho, meta.gw, meta.gh) }
 }
 
 /**
  * Výšky české oblasti. Předvolby je mají pro jistotu zapečené v repu
  * (public/terrain/cz-<id>.bin) — když AWS nejede, předvolba se stejně načte.
- * @param onProgress (text) → průběh na načítací obrazovku
  * @returns { meta, heights }
  */
-export async function loadOnlineTerrain(region, { onProgress = () => {} } = {}) {
+export async function loadOnlineTerrain(region) {
   const { gw, gh } = GRID
   const bbox = bboxAround(region.center.lat, region.center.lon)
   let res = null
@@ -172,9 +164,7 @@ export async function loadOnlineTerrain(region, { onProgress = () => {} } = {}) 
     } catch { /* nevadí, vezmou se dlaždice */ }
   }
   if (!res) {
-    let n = 0
-    onProgress('Načítám výšky terénu…')
-    res = await heightsFromTiles(bbox, HEIGHT_Z, gw, gh, () => onProgress(`Načítám výšky terénu… ${++n}`))
+    res = await heightsFromTiles(bbox, HEIGHT_Z, gw, gh)
   }
   const meta = {
     name: region.name, ...bbox, gw, gh, hmin: res.hmin, hmax: res.hmax,

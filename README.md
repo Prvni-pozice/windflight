@@ -153,9 +153,22 @@ Poučení:
 - Vzdálenost mraku v poloviční přesnosti při nízkém slunci přeteče a nebe
   zčerná (oprava v `sky.js`, `bad`).
 
-Zapečená data: `node scripts/bake_alps.mjs` (výšky, lesy a voda Alp,
-potřebuje `sharp`, viz `SHARP_FROM`), `node scripts/bake_sky.mjs` (tabulky
-oblohy). Do menu se na telefonu stáhne asi 14 MB, za letu dál snímky krajiny.
+Start: všechno se stahuje najednou (`boot` v `main.js`), worker (`crew.js`)
+začíná dřív, než je z čeho stavět svět. Menu se ukáže ještě před prvním
+snímkem, okolí se doplňuje za ním. Předvolby mají krajinu zapečenou v
+`public/terrain`: `*-height.bin` přesné výšky, `*-far.{bin,jpg}` obzor,
+`*-surf/0–63.bin` lesy a voda (u českých map bez okrajového pruhu). Když
+soubor chybí, počítá se totéž živě z ČÚZK, AWS a EOX jako nad obcemi.
+Poprvé se do menu stáhne asi 14 MB, další mapa přidá 5–6 MB.
+
+Zapečená data: `node scripts/bake_maps.mjs [mapa …]` (vše kromě výšek a lesů
+Alp, potřebuje běžící `npm run dev` a `PLAYWRIGHT_FROM`, asi minuta na mapu),
+`node scripts/bake_alps.mjs` (výšky, lesy a voda Alp, `SHARP_FROM`),
+`node scripts/bake_sky.mjs` (tabulky oblohy).
+
+Počasí v menu: dnešní, nebo pěkný den v létě či v zimě (`SEASONS` ve
+`weather.js`). Mění i termiku a slunce; drží se denních hodin, ať není tma.
+Přepíná se bez načítání: vše, co ke dni patří, staví `_setupDay` v `main.js`.
 
 Ladění (URL): `?kvalita=low|med|high|ultra`, `?cas=8:00` (UTC), `?den=6-21`,
 `?mraky=70&cirry=80&dest=2&vitr=9&inverze=0.9&snih=900`, `?akce=ne`,

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { THREE } from './helpers/world.mjs'
 
 const PL = await import('../src/places.js')
-const { snowLine } = await import('../src/weather.js')
+const { snowLine, seasonDate, sunPosition, SEASONS } = await import('../src/weather.js')
 const { Glider, GLIDERS } = await import('../src/glider.js')
 const { activeEvent } = await import('../src/events.js')
 
@@ -98,6 +98,18 @@ test('sezónní akce podle data', () => {
   assert.equal(activeEvent('2027-04-30').id, 'carodejnice')
   assert.equal(activeEvent('2027-05-01').id, 'carodejnice')
   assert.equal(activeEvent('2026-12-10'), null)
+})
+
+test('léto a zima: v kteroukoli hodinu je den a slunce odpovídá období', () => {
+  for (const [lat, lon] of [[50.1, 14.4], [45.92, 6.87]]) {
+    for (let h = 0; h < 24; h++) {
+      const now = new Date(Date.UTC(2026, 11, 25, h, 40)), elev = s => sunPosition(lat, lon, seasonDate(s, lon, now)).elevDeg
+      assert.ok(elev('leto') > 20 && elev('leto') < 69, `léto v ${h}:40 UTC: slunce ${elev('leto').toFixed(0)}°`)
+      assert.ok(elev('zima') > 10 && elev('zima') < 26, `zima v ${h}:40 UTC: slunce ${elev('zima').toFixed(0)}°`)
+      assert.equal(+seasonDate('dnes', lon, now), +now, 'dnešní počasí nechává skutečný čas')
+    }
+  }
+  assert.ok(SEASONS.leto.weather.snowLine === null && !SEASONS.leto.snow && SEASONS.zima.snow)
 })
 
 console.log(`OK — svět kolem letu (${n} testů)`)

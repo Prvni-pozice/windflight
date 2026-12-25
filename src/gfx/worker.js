@@ -6,10 +6,10 @@
 import Lerc from 'lerc'
 import { mercFrame, terrariumHeight, TERRARIUM_URL, IMAGERY, elevationUrl, IGN_DTM_URL } from '../geo.js'
 import { osmTile, OSM_Z } from '../osm-tiles.js'
-import { spline, inflate, un8, unHeights, calm } from './codec.js'
+import { spline, inflate, un8, unHeights, calm, FAR_STEP } from './codec.js'
 import { buildHouses } from './house-build.js'
 
-let S = null // nastavení mapy: { meta, src, NS }
+let S = null // nastavení mapy: { meta, src, NS, file }
 let core = null, CN = 0 // výšky celé mapy (kopie pro počítání porostu a domů)
 
 // ── stahování: nejvýš pár souběžných dotazů ──────────────────────────
@@ -27,6 +27,9 @@ const get = (url, ms = 20000) => slot(async () => {
 })
 const retry = async (fn, n = 2) => { for (let i = 0; ; i++) { try { return await fn() } catch (e) { if (i >= n) throw e; await new Promise(r => setTimeout(r, 600 * (i + 1))) } } }
 const image = url => retry(async () => createImageBitmap(await (await get(url)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }), 1)
+
+/** Předvolby mají krajinu zapečenou (scripts/bake_maps.mjs). Když soubor chybí, vrátí null a počítá se živě. */
+const baked = async fn => { try { return S.file ? await fn('/terrain/' + S.file) : null } catch (e) { console.warn('zapečená data:', e.message); return null } }
 
 const canvas = (w, h) => new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
 const frame = z => mercFrame(S.meta, z)
@@ -77,10 +80,13 @@ function blend(a, base, n) {
 
 const coreAt = (x, z) => spline(core, CN, x / S.meta.widthM * CN - 0.5, z / S.meta.heightM * CN - 0.5)
 
+/** Bez `base` (hrubých výšek) jen zapečené, jinak chyba. */
 async function jobCore({ base, n }) {
-  CN = n; core = base
-  if (S.src === 'alps') core = unHeights(await inflate('/terrain/alps-height.bin'), n)
-  else if (S.src === 'dmr5g') {
+  CN = n
+  const z = base ? null : await baked(async f => unHeights(await inflate(f + '-height.bin'), n))
+  if (!z && !base) throw new Error('výšky nejsou zapečené')
+  core = z || base
+  if (!z && S.src === 'dmr5g') {
     const T = 1024, k = n / T, sx = S.meta.widthM / n, sz = S.meta.heightM / n, all = new Float32Array(n * n).fill(NaN), jobs = []
     for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) jobs.push(raster('dmr5g', (i * T + 0.5) * sx, (j * T + 0.5) * sz, sx, sz, T, 0.3).then(a => { for (let y = 0; y < T; y++) all.set(a.subarray(y * T, y * T + T), (j * T + y) * n + i * T) }))
     const done = await Promise.allSettled(jobs)
@@ -123,14 +129,30 @@ const vn = (x, y) => { // hladký šum 0–1
   return (h(i, j) * (1 - a) + h(i + 1, j) * a) * (1 - b) + (h(i, j + 1) * (1 - a) + h(i + 1, j + 1) * a) * b
 }
 
-async function jobSurf({ bx, by, n }) { // blok n×n z mřížky NS×NS
+/** Zapečený blok (formát viz scripts/pack_map.mjs), pro hrubší mapu zprůměrovaný. */
+async function bakedSurf(url, n) {
+  const M = 512, f = M / n, d = await inflate(url), out = new Uint8Array(n * n * 4)
+  if (d.length !== 2.25 * M * M) throw new Error('blok lesa má jinou velikost')
+  const can = un8(d, M), water = un8(d.subarray(M * M), M), kind = d.subarray(2 * M * M)
+  for (let j = 0, o = 0; j < n; j++) for (let i = 0; i < n; i++, o += 4) {
+    let c = 0, w = 0
+    for (let y = 0; y < f; y++) for (let x = 0; x < f; x++) { const q = (j * f + y) * M + i * f + x; c += can[q]; w += water[q] }
+    out[o] = c * 5 / (f * f); out[o + 1] = Math.min(255, kind[(j * f >> 1) * M / 2 + (i * f >> 1)] * 32); out[o + 2] = w / (f * f); out[o + 3] = 255
+  }
+  return out
+}
+
+async function jobSurf({ bx, by, n, strict }) { // blok n×n z mřížky NS×NS; strict = výpadek služby je chyba
+  // české mapy nemají zapečený okrajový pruh
+  const z = S.src === 'alps' || (bx % 7 && by % 7) ? await baked(f => bakedSurf(`${f}-surf/${by * 8 + bx}.bin`, n)) : null
+  if (z) return [{ data: z }, [z.buffer]]
   const W = S.meta.widthM / S.NS, H = S.meta.heightM / S.NS, x0 = bx * n * W, z0 = by * n * H
   const f = frame(OSM_Z), [pa, qa] = f.toPx(x0, z0), [pb, qb] = f.toPx(x0 + n * W, z0 + n * H)
   const tx0 = Math.floor(pa / 256), tx1 = Math.floor((pb - 1e-6) / 256), ty0 = Math.floor(qa / 256), ty1 = Math.floor((qb - 1e-6) / 256)
   const sx = n / (pb - pa) * 256, sz = n / (qb - qa) * 256
   const tiles = [], jobs = []
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) jobs.push(slot(() => osmTile(tx, ty)).then(d => { if (d) tiles.push([d, (tx * 256 - pa) / 256 * sx, (ty * 256 - qa) / 256 * sz]) }))
-  const dsmP = S.src === 'dmr5g' ? raster('dmp', x0 + W / 2, z0 + H / 2, W, H, n, 0.5).catch(() => null) : null
+  const dsmP = S.src === 'dmr5g' ? raster('dmp', x0 + W / 2, z0 + H / 2, W, H, n, 0.5).catch(e => { if (strict) throw e; return null }) : null
   const photoP = photoBlock(x0, z0, n, W, H)
   await Promise.all(jobs)
   // červená = les, zelená = domy (s okrajem), modrá = voda
@@ -200,14 +222,6 @@ async function photoBlock(x0, z0, n, W, H) {
   return ok ? g.getImageData(0, 0, n, n).data : null
 }
 
-/** Zapečený porost Alp: { canopy, kind, water } po 8 m → RGBA celé mapy. */
-async function jobBakedSurf() {
-  const N = 4096, [c, k, w] = (await Promise.all(['canopy', 'kind', 'water'].map(n => inflate(`/terrain/alps-${n}.bin`)))).map(d => un8(d, N))
-  const f = N / S.NS, n = S.NS, out = new Uint8Array(n * n * 4)
-  for (let j = 0, o = 0; j < n; j++) for (let i = 0; i < n; i++, o += 4) { const q = j * f * N + i * f; out[o] = c[q]; out[o + 1] = k[q]; out[o + 2] = w[q]; out[o + 3] = 255 }
-  return [{ data: out }, [out.buffer]]
-}
-
 // ── domy ─────────────────────────────────────────────────────────────
 async function jobHouses({ tx, ty, z, sharp }) {
   const d = await slot(() => osmTile(tx, ty))
@@ -273,6 +287,11 @@ async function jobField({ x, z, wind, len = 620, reach = 2600 }) {
 
 // ── obzor ────────────────────────────────────────────────────────────
 async function jobFar({ cx, cz, size, n, photo, z }) {
+  const b = await baked(async f => {
+    const [h, im] = await Promise.all([inflate(f + '-far.bin'), image(f + '-far.jpg')])
+    return { heights: unHeights(h, n, FAR_STEP), photo: im }
+  })
+  if (b) return [b, [b.heights.buffer, b.photo]]
   const f = frame(z), x0 = cx - size / 2, z0 = cz - size / 2
   const [pa, qa] = f.toPx(x0, z0), [pb, qb] = f.toPx(x0 + size, z0 + size)
   const tx0 = Math.floor(pa / 256), ty0 = Math.floor(qa / 256), tx1 = Math.floor(pb / 256), ty1 = Math.floor(qb / 256)
@@ -282,7 +301,7 @@ async function jobFar({ cx, cz, size, n, photo, z }) {
   for (let ty = ty0; ty <= ty1; ty++) {
     for (let tx = tx0; tx <= tx1; tx++) {
       jobs.push(image(TERRARIUM_URL(z, tx, ty)).then(im => { g.drawImage(im, (tx - tx0) * 256, (ty - ty0) * 256); im.close() }, () => { bad++ }))
-      jobs.push(image(`/far/${z}/${tx}/${ty}.jpg`).catch(() => image(IMAGERY.s2.url(z, tx, ty))).then(im => { s.drawImage(im, (tx * 256 - pa) * k, (ty * 256 - qa) * kz, 256 * k + 0.6, 256 * kz + 0.6); im.close() }, () => {}))
+      jobs.push(image(IMAGERY.s2.url(z, tx, ty)).then(im => { s.drawImage(im, (tx * 256 - pa) * k, (ty * 256 - qa) * kz, 256 * k + 0.6, 256 * kz + 0.6); im.close() }, () => {}))
     }
   }
   await Promise.all(jobs)
@@ -300,11 +319,16 @@ async function jobFar({ cx, cz, size, n, photo, z }) {
   return [{ heights: out, photo: im }, [out.buffer, im]]
 }
 
-const JOBS = { core: jobCore, fine: jobFine, surf: jobSurf, baked: jobBakedSurf, houses: jobHouses, field: jobField, far: jobFar }
+const JOBS = { core: jobCore, fine: jobFine, surf: jobSurf, houses: jobHouses, field: jobField, far: jobFar }
+let coreDone = null
 onmessage = async ({ data }) => {
   if (data.type === 'init') { S = data; return }
   try {
-    const [res, transfer] = await JOBS[data.type](data)
+    // z výšek mapy se počítá výška lesa i domů → nejdřív ty (když selžou, počítá se z hrubých)
+    if (data.type !== 'core' && data.type !== 'far') await coreDone
+    const job = JOBS[data.type](data)
+    if (data.type === 'core') coreDone = job.catch(() => {})
+    const [res, transfer] = await job
     postMessage({ id: data.id, res }, transfer)
   } catch (e) { postMessage({ id: data.id, error: String(e && e.message || e) }) }
 }

@@ -13,7 +13,7 @@ const rnd = (i, j, k) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265
 /** Větev smrku (vlevo) a chomáč listí (vpravo), kresleno na plátno. */
 function foliageTexture() {
   const S = 512, c = document.createElement('canvas'); c.width = S * 2; c.height = S
-  const g = c.getContext('2d'); let s = 7
+  const g = c.getContext('2d', { willReadFrequently: true }); let s = 7 // přes grafiku je tisíc drobných tahů až 20× pomalejší
   const r = () => (s = (s * 16807) % 2147483647) / 2147483647
   g.lineCap = 'round'
   // větev: osa zdola nahoru, z ní větvičky šikmo ven, na nich jehlice

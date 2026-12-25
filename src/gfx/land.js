@@ -11,33 +11,23 @@ const N = 2048, NF = 1024 // výšky mapy ~16 m, obzor 200 m
 const GRID = 8 // bloků porostu na stranu
 
 export class Land {
-  /** @param o { src: 'dmr5g' | 'alps', surf: 4096 | 2048 } */
+  /** @param o { crew: viz crew.js, surf: 4096 | 2048, core: přesné výšky, když už jsou | null } */
   constructor(terrain, renderer, o) {
     this.game = terrain; this.r = renderer; this.frame = new Frame(terrain.meta)
-    this.src = o.src; this.NS = o.surf; this.NB = this.NS / GRID
+    this.crew = o.crew; this.src = o.crew.src; this.exact = !!o.core; this.core = o.core || coarse(terrain); this.NS = o.surf; this.NB = this.NS / GRID
     this.sx = this.frame.sx; this.sz = this.frame.sz
     // (co, obdélník, nezměněný vnitřek) → stromy a domy se posadí znovu, stíny přepočítají
     this.onChange = () => {}
-    this.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
-    this.jobs = new Map(); this.id = 0
-    this.worker.onmessage = ({ data }) => { const j = this.jobs.get(data.id); this.jobs.delete(data.id); data.error ? j.bad(new Error(data.error)) : j.ok(data.res) }
-    this.worker.onerror = e => { for (const j of this.jobs.values()) j.bad(new Error('worker: ' + e.message)); this.jobs.clear() }
-    this.worker.postMessage({ type: 'init', meta: { ...terrain.meta }, src: this.src, NS: this.NS })
     this.blocks = new Map(); this.busy = 0
     this.fine = null; this.fineN = 0; this.fineBusy = false; this.fineWait = 0
-    this._base(); this._textures()
+    this._woods(); this._textures()
   }
 
-  ask(type, o = {}, transfer = []) { return new Promise((ok, bad) => { const id = ++this.id; this.jobs.set(id, { ok, bad }); this.worker.postMessage({ type, id, ...o }, transfer) }) }
+  ask(...a) { return this.crew.ask(...a) }
 
-  /** Hrubé začátky z herní mřížky: výšky a les podle snímku. */
-  _base() {
-    const t = this.game, h = this.core = new Float32Array(N * N)
-    for (let j = 0, i = 0; j < N; j++) {
-      const v = t.gridZ((j + 0.5) / N * this.sz)
-      for (let k = 0; k < N; k++, i++) h[i] = splineRect(t.heights, t.gw, t.gh, (k + 0.5) / N * (t.gw - 1), v)
-    }
-    const n = this.NS, s = this.surf = new Uint8Array(n * n * 4), c = t.cover
+  /** Hrubý začátek: les podle barvy snímku v herní mřížce. */
+  _woods() {
+    const t = this.game, n = this.NS, s = this.surf = new Uint8Array(n * n * 4), c = t.cover
     if (!c) return
     for (let j = 0; j < n; j++) {
       const fv = Math.min(t.gh - 1.001, t.gridZ((j + 0.5) / n * this.sz)), y = fv | 0, b = fv - y
@@ -107,8 +97,9 @@ export class Land {
     this.U[name].value = rt.texture
   }
 
-  /** Výšky celé mapy; hotovo, i když služba neodpoví (zůstanou hrubé). */
+  /** Přesné výšky celé mapy, když ještě nejsou; hotovo, i když služba neodpoví (zůstanou hrubé). */
   async loadCore() {
+    if (this.exact) return
     const copy = this.core.slice()
     const { heights } = await this.ask('core', { base: copy, n: N }, [copy.buffer])
     this.core.set(heights); this.coreTex.needsUpdate = true
@@ -117,24 +108,18 @@ export class Land {
     this.onChange('height', null)
   }
 
-  async loadFar(z) {
-    const f = this.frame, { heights, photo } = await this.ask('far', { cx: f.cx, cz: f.cz, size: FAR, n: NF, photo: 2048, z })
+  /** @param far slib z askFar() */
+  async loadFar(far) {
+    const { heights, photo } = await far
     this.far.set(heights); this.farTex.needsUpdate = true
     this._slope('uFarG', this.farTex, NF, FAR / NF, FAR / NF)
     this.farPhoto = this.U.uFarPhoto.value = this._photo(photo)
     this.onChange('far', null)
   }
 
-  async loadBaked() {
-    const { data } = await this.ask('baked')
-    this.surf.set(data); this.surfTex.needsUpdate = true
-    for (let i = 0; i < GRID * GRID; i++) this.blocks.set(i, 2)
-    this.onChange('surf', null)
-  }
-
   /** Průběžně: porost po blocích kolem letadla a jemné výšky pod ním. */
   update(x, z, reach) {
-    if (this.src !== 'alps' && this.busy < 2) {
+    if (this.busy < (this.crew.file ? 6 : 2)) { // zapečený blok je jen malý soubor
       let best = -1, bd = reach
       for (let i = 0; i < GRID * GRID; i++) {
         if (this.blocks.has(i)) continue
@@ -230,6 +215,20 @@ export class Land {
     return out
   }
 }
+
+/** Hrubé výšky celé mapy z herní mřížky, než dorazí přesné. */
+export function coarse(t) {
+  const h = new Float32Array(N * N)
+  for (let j = 0, i = 0; j < N; j++) {
+    const v = t.gridZ((j + 0.5) / N * t.sizeZ)
+    for (let k = 0; k < N; k++, i++) h[i] = splineRect(t.heights, t.gw, t.gh, (k + 0.5) / N * (t.gw - 1), v)
+  }
+  return h
+}
+/** Zapečené přesné výšky předvolby; mapa bez nich slib odmítne. */
+export const askCore = crew => crew.ask('core', { n: N }).then(r => r.heights)
+/** Výšky a snímek obzoru. @param z zoom, když se skládají z dlaždic */
+export const askFar = (crew, meta, z) => crew.ask('far', { cx: meta.widthM / 2, cz: meta.heightM / 2, size: FAR, n: NF, photo: 2048, z })
 
 /** Spline nad nečtvercovou herní mřížkou (vrcholy na krajích). */
 function splineRect(a, w, h, u, v) {

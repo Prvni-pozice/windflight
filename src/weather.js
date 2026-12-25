@@ -2,23 +2,44 @@
 // Když API nejde (offline, limit), letí se záložní pěkný den — hra funguje vždy.
 import * as THREE from 'three'
 
+const FAIR = {
+  live: false,
+  windSpeed: 4.5,        // m/s v hladině hřebenů
+  windDirDeg: 300,       // odkud fouká (meteorologicky) — SZ
+  cloudCover: 0.3,
+  cloudHigh: 0.25,       // vysoká oblačnost (cirry)
+  precip: 0,             // srážky mm/h → dešťové clony
+  temp: 18,
+  snowLine: null,
+}
+
+/**
+ * Volba hráče místo dnešního počasí: pěkný den v létě nebo v zimě.
+ * day = [měsíc od nuly, den], hours = v kolik slunečního času se smí hrát,
+ * ať krajina není večer potmě. `snow` = sníh všude.
+ */
+export const SEASONS = {
+  leto: { day: [5, 21], hours: [9, 17], weather: { ...FAIR, temp: 24, label: 'letní den' } },
+  zima: { day: [0, 20], hours: [10, 14.5], snow: true, weather: { ...FAIR, temp: -4, label: 'zimní den' } },
+}
+
+/** Datum a čas, podle kterého svítí slunce. */
+export function seasonDate(season, lon, now = new Date()) {
+  const s = SEASONS[season]
+  if (!s) return now
+  const d = new Date(now), solar = (now.getUTCHours() + now.getUTCMinutes() / 60 + lon / 15 + 24) % 24
+  d.setUTCMonth(...s.day)
+  d.setUTCHours(0, Math.round((Math.max(s.hours[0], Math.min(s.hours[1], solar)) - lon / 15) * 60), 0, 0)
+  return d
+}
+
 export async function loadWeather(LAT, LON) {
-  const fallback = {
-    live: false,
-    windSpeed: 4.5,        // m/s v hladině hřebenů
-    windDirDeg: 300,       // odkud fouká (meteorologicky) — SZ
-    cloudCover: 0.3,
-    cloudHigh: 0.25,       // vysoká oblačnost (cirry)
-    precip: 0,             // srážky mm/h → dešťové clony
-    temp: 18,
-    snowLine: null,
-    label: 'záložní scénář (API nedostupné)',
-  }
+  const fallback = { ...FAIR, label: 'záložní scénář (API nedostupné)' }
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}` +
       '&current=temperature_2m,cloud_cover,cloud_cover_high,precipitation,wind_speed_10m,wind_direction_10m,snow_depth' +
       '&hourly=wind_speed_850hPa,wind_direction_850hPa,freezing_level_height&forecast_hours=1&wind_speed_unit=ms&timezone=auto'
-    const r = await fetch(url, { signal: AbortSignal.timeout(6000) })
+    const r = await fetch(url, { signal: AbortSignal.timeout(4000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const d = await r.json()
     const cur = d.current
@@ -55,7 +76,7 @@ export function snowLine(depthM, freezingM, cellElevM, month = new Date().getMon
 
 /** Ladicí přepisy počasí v URL (jako `?cas=`): `?mraky=70&cirry=80&dest=2&vitr=6&snih=900`.
  *  Bez nich se nic nemění — hraje se na skutečné počasí. */
-function applyUrlOverrides(w) {
+export function applyUrlOverrides(w) {
   if (typeof location === 'undefined') return w
   const q = new URLSearchParams(location.search)
   const num = k => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : null }

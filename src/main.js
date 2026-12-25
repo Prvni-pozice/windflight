@@ -5,7 +5,7 @@
 // rekordu nebo kamaráda, který poslal výzvu.
 import * as THREE from 'three'
 import { Terrain } from './terrain.js'
-import { loadWeather, deriveConditions, sunPosition, sunDirVector } from './weather.js'
+import { loadWeather, deriveConditions, sunPosition, sunDirVector, applyUrlOverrides, seasonDate, SEASONS } from './weather.js'
 import { LiftField } from './lift.js'
 import { Glider, GLIDERS, polarSink } from './glider.js'
 import { Gates } from './gates.js'
@@ -20,8 +20,12 @@ import { buildTasks, liftSetup, findPeaks, dailyRegionId, todayPrague, TASK_LABE
 import { loadPlaces, placeById, nearestPlace, localPlaces, townUnder } from './places.js'
 import { activeEvent, Snowfall, Bonfires } from './events.js'
 import { loadOnlineTerrain, loadPhoto } from './online-terrain.js'
+import { bboxAround, GRID } from './geo.js'
 import { World } from './gfx/world.js'
-import { ORDER } from './gfx/levels.js'
+import { Crew } from './gfx/crew.js'
+import { askCore, askFar } from './gfx/land.js'
+import { skyFiles } from './gfx/sky.js'
+import { LEVELS, ORDER } from './gfx/levels.js'
 import { Pace } from './gfx/pace.js'
 import { initFullscreen } from './fullscreen.js'
 import { track, trackVisit, once, fpsBucket } from './stats.js'
@@ -37,12 +41,13 @@ const TASK_TYPES = ['sprint', 'daily', 'race']
 const LEVEL_NAME = { low: 'nízká', med: 'střední', high: 'vysoká', ultra: 'nejvyšší' }
 
 class Game {
-  /** @param challenge výzva od kamaráda (z /api/ghost) nebo null */
+  /** @param weather skutečné počasí, nebo null (hraje se vybrané roční období a ještě nedorazilo)
+   *  @param challenge výzva od kamaráda (z /api/ghost) nebo null */
   constructor(region, terrain, weather, world, challenge = null) {
     this._chal = challenge
     this.region = region
     this.terrain = terrain
-    this.weather = weather
+    this.live = weather
     this.world = world
     this.renderer = world.renderer
     this.camera = world.camera
@@ -93,9 +98,8 @@ class Game {
     }
     this.ui = new UI({
       region, tasks: this.tasks, taskType: this.taskType, today: this.today,
-      weatherLabel: `${weather.label} · vítr ${Math.round(weather.windSpeed)} m/s ` +
-        `${dirName(weather.windDirDeg)} · oblačnost ${Math.round(weather.cloudCover * 100)} %` +
-        (weather.precip > 0.05 ? ` · déšť ${weather.precip.toFixed(1)} mm/h` : ''),
+      season: settings.get('season'),
+      onSeason: v => this._setSeason(v),
       onStart: () => start('race'),
       onFree: () => start('free'),
       onRetry: () => this._startRun(this.runMode),
@@ -114,7 +118,7 @@ class Game {
       onDailyElsewhere: () => switchRegion(dailyRegion, '?ukol=daily'),
       onInvite: () => this._invite(),
     })
-    if (this.event) this.ui.setEvent(this.event.text)
+    this._showDay()
     if (this.challenge) {
       const c = this.challenge
       this.ui.setChallenge(`⚔ Výzva: ${c.name} zaletěl ${TASK_LABEL[c.type]} za ${formatTime(c.ms)}. ` +
@@ -178,24 +182,21 @@ class Game {
     this._now = 0
     const q = new URLSearchParams(location.search)
     // ladicí háky pro screenshotové kontroly (viz ?cas= ve weather.js);
-    // ?dev navíc nespustí smyčku, hru krokuje skript přes __wf.tick(dt)
+    // s ?dev navíc neběží smyčka, hru krokuje skript přes __wf.tick(dt)
     if (q.has('debug') || q.has('dev')) window.__wf = this
     initFullscreen(() => this.state === 'flying' && !this.paused)
-    if (q.has('dev')) return
+  }
+
+  /** Rozběhnout hru. První snímek trvá nejdéle (překládají se shadery), pak se obraz rozsvítí. */
+  run() {
+    this.tick(0.001)
+    document.body.classList.add('drawn')
     let last = performance.now()
     this.renderer.setAnimationLoop(now => { const dt = (now - last) / 1000; last = now; this.tick(Math.max(0.001, dt)) })
   }
 
   _setupScene() {
-    const { scene, fxScene } = this.world
-
-    // slunce podle skutečného času v místě oblasti
     const region = this.region
-    this.sun = sunPosition(region.center.lat, region.center.lon)
-    this.sunDir = sunDirVector(this.sun)
-    this.cond = deriveConditions(this.weather, this.sun.elevDeg, region.cloud,
-      region.source === 'online' ? this.terrain.meta.hmax : 0)
-
     this.tasks = buildTasks(region, this.terrain, this.today)
     // výzva na denní úkol nese trať dne, kdy ji kamarád letěl
     const ch = this._chal
@@ -206,20 +207,54 @@ class Game {
         this.tasks.daily = t
       }
     }
-    this.gates = new Gates(fxScene, this.terrain, this.cond.cloudBase - 250)
+    this.gates = new Gates(this.world.fxScene, this.terrain)
+    this._setupDay()
+
+    // kolem čeho krouží kamera v menu: masiv Mont Blancu / domovský bod oblasti
+    if (region.menuLook) {
+      const mb = this.terrain.fromLatLon(region.menuLook.lat, region.menuLook.lon)
+      this._menuCam = {
+        cx: this.terrain.sizeX * 0.52, cz: this.terrain.sizeZ * 0.30, r: 6500, alt: 3300,
+        look: new THREE.Vector3(mb.x, region.menuLook.alt, mb.z),
+      }
+    } else {
+      const g = this.tasks.sprint.gates
+      const home = g[g.length - 1] // cíl = domovský bod
+      const gh = this.terrain.heightAt(home.x, home.z)
+      this._menuCam = { cx: home.x, cz: home.z, r: 2600, alt: gh + 760, look: new THREE.Vector3(home.x, gh + 60, home.z) }
+    }
+  }
+
+  /** Slunce, počasí a vše, co z nich plyne (termika, mraky, sníh). Znovu při změně ročního období. */
+  _setupDay() {
+    const region = this.region, name = settings.get('season'), season = SEASONS[name]
+    this.weather = season ? applyUrlOverrides({ ...season.weather }) : this.live
+    // slunce podle skutečného času v místě oblasti
+    this.sun = sunPosition(region.center.lat, region.center.lon, seasonDate(name, region.center.lon))
+    this.sunDir = sunDirVector(this.sun)
+    this.cond = deriveConditions(this.weather, this.sun.elevDeg, region.cloud,
+      region.source === 'online' ? this.terrain.meta.hmax : 0)
+    this.gates.maxAlt = this.cond.cloudBase - 250
+
+    // co patří ke dni, je v jedné skupině, ať se dá vyměnit najednou
+    this.fxDay?.removeFromParent()
+    this.fxDay?.traverse(o => { o.geometry?.dispose(); o.material?.dispose() })
+    const fxScene = this.fxDay = new THREE.Group()
+    this.world.fxScene.add(fxScene)
+
     // jedno pole termik pro všechny tratě: domovské stoupáky podél každé
     // z nich + uvítací stoupák 750 m před nosem po startu
     const { routes, forced, avoid } = liftSetup(this.tasks)
 
     // sezónní akce (events.js)
     this.event = activeEvent(this.today)
-    this.snowLineEff = this.terrain.ortho ? this.weather.snowLine : null
-    if (this.event && this.event.id === 'vanoce') {
-      if (this.terrain.ortho) this.snowLineEff = this.terrain.meta.hmin - 200 // bílé Vánoce všude
-      this.snowfall = new Snowfall(fxScene, this.cond.windVec)
-      this.gates.matNext.color.set(0xffd23f)
-      this.gates.beam.material.color.set(0xffd23f)
-    }
+    if (name === 'leto' && this.event?.id === 'vanoce') this.event = null
+    const xmas = this.event?.id === 'vanoce'
+    this.snowLineEff = !this.terrain.ortho ? null
+      : xmas || season?.snow ? this.terrain.meta.hmin - 200 : this.weather.snowLine // bílo všude / podle počasí
+    this.snowfall = xmas ? new Snowfall(fxScene, this.cond.windVec) : null
+    for (const m of [this.gates.matNext, this.gates.beam.material]) m.color.set(xmas ? 0xffd23f : 0x37d67a)
+    this.bonfires = null
     if (this.event && this.event.id === 'carodejnice') {
       // oheň na každém výrazném kopci — a nad ním zaručený stoupák
       const sites = findPeaks(this.terrain, this.terrain.sizeX / 2, this.terrain.sizeZ / 2, { maxR: 14000 }).slice(0, 10)
@@ -238,20 +273,25 @@ class Game {
       sunDir: this.sunDir, elev: this.sun.elevDeg, weather: this.weather, fog: this.atmo.fog,
       base: this.cond.cloudBase + 200, snowLine: this.snowLineEff,
     })
+  }
 
-    // kolem čeho krouží kamera v menu: masiv Mont Blancu / domovský bod oblasti
-    if (region.menuLook) {
-      const mb = this.terrain.fromLatLon(region.menuLook.lat, region.menuLook.lon)
-      this._menuCam = {
-        cx: this.terrain.sizeX * 0.52, cz: this.terrain.sizeZ * 0.30, r: 6500, alt: 3300,
-        look: new THREE.Vector3(mb.x, region.menuLook.alt, mb.z),
-      }
-    } else {
-      const g = this.tasks.sprint.gates
-      const home = g[g.length - 1] // cíl = domovský bod
-      const gh = this.terrain.heightAt(home.x, home.z)
-      this._menuCam = { cx: home.x, cz: home.z, r: 2600, alt: gh + 760, look: new THREE.Vector3(home.x, gh + 60, home.z) }
-    }
+  /** Popsat den v menu. */
+  _showDay() {
+    const w = this.weather
+    this.ui.setWeather(`${w.label} · vítr ${Math.round(w.windSpeed)} m/s ` +
+      `${dirName(w.windDirDeg)} · oblačnost ${Math.round(w.cloudCover * 100)} %` +
+      (w.precip > 0.05 ? ` · déšť ${w.precip.toFixed(1)} mm/h` : ''))
+    this.ui.setEvent(this.event?.text)
+  }
+
+  /** Z menu: 'dnes' = skutečné počasí, 'leto' / 'zima' = pěkný den v tom období. */
+  async _setSeason(v) {
+    settings.set('season', v)
+    if (!SEASONS[v]) this.live ??= await this.weatherP
+    this._setupDay()
+    this._setTask(this.taskType) // strop bran závisí na základně mraků
+    this._showDay()
+    if (this.region.source === 'online') this.findField() // vzlétá se proti větru
   }
 
   /** Vybrat trať: postaví její brány a přesune start. */
@@ -1148,24 +1188,40 @@ async function boot() {
     console.warn('obec nenalezena:', e)
     region = CHAMONIX
   }
-  loadingEl.textContent = `Načítám: ${region.name}… ⛰`
   const level = startLevel(matchMedia('(pointer: coarse)').matches)
-  const weatherP = loadWeather(region.center.lat, region.center.lon)
+  const baked = region.source === 'baked', { lat, lon } = region.center
 
-  const onProgress = text => { loadingEl.textContent = `${region.name} — ${text}` }
-  const baked = region.source === 'baked'
-  // výšky (+ skutečné pokrytí u Mont Blancu), pak letecký / satelitní snímek
-  const d = baked ? await Terrain.loadBaked() : await loadOnlineTerrain(region, { onProgress })
-  const photo = await loadPhoto(region, d.meta, { orthoZ: level === 'low' ? 12 : 13, onProgress })
+  // Všechno se stahuje najednou, nic nečeká na předchozí. Předvolby mají krajinu zapečenou
+  // na našem webu, nad obcemi se skládá z veřejných služeb a přesné výšky se doplní za menu.
+  const sky = skyFiles(), weatherP = loadWeather(lat, lon)
+  const box = baked ? await fetch('/terrain/chamonix.json').then(r => r.json()) : { ...bboxAround(lat, lon), ...GRID }
+  const crew = new Crew({ meta: box, src: baked ? 'alps' : 'dmr5g', NS: LEVELS[level].surf, file: region.custom ? null : baked ? region.id : `cz-${region.id}` })
+  const coreP = region.custom ? null : askCore(crew).catch(e => { console.warn(e.message); return null })
+  const far = askFar(crew, box, LEVELS[level].far)
+  const parts = [
+    baked ? Terrain.loadBaked(box) : loadOnlineTerrain(region),
+    loadPhoto(region, box, level === 'low' ? 12 : 13),
+    coreP, SEASONS[settings.get('season')] ? null : weatherP, sky,
+  ]
+  let done = 0
+  const tell = () => { loadingEl.textContent = `Načítám: ${region.name}… ${Math.round(done / parts.length * 100)} % ⛰` }
+  tell()
+  for (const p of parts) Promise.resolve(p).then(() => { done++; tell() }, () => {})
+  const [d, photo, core, weather] = await Promise.all(parts)
+
   const terrain = new Terrain(d.meta, d.heights, d.cover || photo.cover, photo.ortho)
-  onProgress('Stavím krajinu a mraky…')
-  const world = new World(terrain, baked, level)
-  await world.load(k => onProgress(`Stavím krajinu a mraky… ${Math.round(k * 100)} %`))
-  const game = new Game(region, terrain, await weatherP, world, challenge)
-  onProgress('Sázím stromy…')
-  if (!new URLSearchParams(location.search).has('dev')) await world.warm(game._menuCam.look)
+  const world = new World(terrain, level, crew, core)
+  await world.load({ sky, far })
+  const game = new Game(region, terrain, weather, world, challenge)
+  game.weatherP = weatherP
+  // menu ukázat ještě před prvním snímkem; stromy, domy a ostré snímky se doplní za ním
   loadingEl.style.display = 'none'
   document.body.classList.add('ready')
+  if (!new URLSearchParams(location.search).has('dev')) {
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r)))
+    game.run()
+    world.warm(game._menuCam.look)
+  } else document.body.classList.add('drawn')
   trackVisit(game.isTouch, region.custom ? 'obec' : baked ? 'alps' : 'cz')
   // obce a místa pod křídlem — nad Českem; dotáhnou se na pozadí
   if (!baked) game.findField().catch(e => console.warn('pole pro start nenalezeno:', e))
@@ -1175,6 +1231,7 @@ async function boot() {
 
 boot().catch(e => {
   console.error(e)
+  loadingEl.style.display = ''
   loadingEl.textContent = 'Chyba načítání: ' + e.message + ' '
   // česká mapa závisí na cizích serverech — vždy musí jít vrátit se na Mont Blanc
   if (currentRef().id !== CHAMONIX.id || location.search) {

@@ -1,17 +1,16 @@
-// bake_alps.mjs — výšky, lesy a voda kolem Mont Blancu do public/terrain/alps-*.bin.
+// bake_alps.mjs — výšky, lesy a voda kolem Mont Blancu do public/terrain/chamonix-{height,surf}.
 // Francouzské služby posílají holá čísla bez komprese (desítky MB), proto se
 // mapa zapeče předem. Spuštění: node scripts/bake_alps.mjs   (asi minuta)
 //   výšky  IGN RGE ALTI, mimo Francii Terrarium (AWS)    porost  IGN LiDAR HD (výška korun),
 //   voda   OpenStreetMap (OpenFreeMap)                    mimo Francii ESA WorldCover
-import { readFileSync, writeFileSync } from 'node:fs'
-import { deflateRawSync } from 'node:zlib'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { mercFrame, latToPx, TERRARIUM_URL, terrariumHeight, IGN_DTM_URL } from '../src/geo.js'
 import { osmTile, OSM_Z } from '../src/osm-tiles.js'
-import { pack8, pack16, calm } from '../src/gfx/codec.js'
+import { calm } from '../src/gfx/codec.js'
+import { dir, saveHeights, saveSurf } from './pack_map.mjs'
 
 const sharp = createRequire(process.env.SHARP_FROM || import.meta.url)('sharp') // jen na přečtení PNG
-const dir = new URL('../public/terrain/', import.meta.url)
 const meta = JSON.parse(readFileSync(new URL('chamonix.json', dir))), cover = readFileSync(new URL('chamonix-cover.bin', dir))
 const W = meta.widthM, H = meta.heightM, f0 = mercFrame(meta, 0)
 const MNH = (...a) => IGN_DTM_URL(...a).replace('ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES', 'IGNF_LIDAR-HD_MNH_ELEVATION.ELEVATIONGRIDCOVERAGE.WGS84G')
@@ -82,8 +81,6 @@ async function osm(n) {
   return { water, wood, house }
 }
 
-const save = (name, d) => { const z = deflateRawSync(d, { level: 9 }); writeFileSync(new URL(name, dir), z); console.log(name, (z.length / 1e6).toFixed(2) + ' MB') }
-
 const N = 2048, M = 4096
 const [rawDtm, back, mnh, o] = await Promise.all([ign(IGN_DTM_URL, N * 3, v => v > 200 && v < 4900), terrarium(N), ign(MNH, M, v => v > -5 && v < 120), osm(M)])
 // Služba vrací nejbližší bod bez vyhlazení a v Itálii má zdroj krok jen 25 m → schody.
@@ -100,7 +97,7 @@ for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
 const h = blend(dtm, back, N, 24)
 let top = 0; for (const v of h) top = Math.max(top, v)
 console.log('nejvyšší bod', top.toFixed(1))
-save('alps-height.bin', pack16(Uint16Array.from(h, v => Math.round(v * 10)), N))
+saveHeights('chamonix-height.bin', h, N)
 
 const can = new Uint8Array(M * M), kind = new Uint8Array(M * M), hash = (x, y) => { let v = Math.imul(x, 374761393) ^ Math.imul(y, 668265263); v = Math.imul(v ^ (v >>> 13), 1274126177); return ((v ^ (v >>> 16)) >>> 0) / 4294967296 }
 const vn = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let a = x - i, b = y - j; a = a * a * (3 - 2 * a); b = b * b * (3 - 2 * b); return (hash(i, j) * (1 - a) + hash(i + 1, j) * a) * (1 - b) + (hash(i, j + 1) * (1 - a) + hash(i + 1, j + 1) * a) * b }
@@ -116,5 +113,5 @@ for (let j = 0; j < M; j++) {
     kind[q] = Math.round(255 * Math.max(0.12, Math.min(0.97, 0.42 + (alt - 900) / 900 + 0.5 * (vn(x / 320, z / 320) - 0.5))))
   }
 }
-for (let q = 0; q < kind.length; q++) kind[q] = kind[q] & 0xf0 // druh stačí nahrubo, líp se balí
-save('alps-canopy.bin', pack8(can, M)); save('alps-kind.bin', pack8(kind, M)); save('alps-water.bin', pack8(o.water, M))
+const surf = [can, kind, o.water]
+saveSurf('chamonix', (c, q) => surf[c][q], Array.from({ length: 64 }, (_, i) => i), M)
