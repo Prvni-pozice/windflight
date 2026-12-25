@@ -5,7 +5,6 @@
 // rekordu nebo kamaráda, který poslal výzvu.
 import * as THREE from 'three'
 import { Terrain } from './terrain.js'
-import { FarTerrain } from './far-terrain.js'
 import { loadWeather, deriveConditions, sunPosition, sunDirVector } from './weather.js'
 import { LiftField } from './lift.js'
 import { Glider, GLIDERS, polarSink } from './glider.js'
@@ -13,24 +12,17 @@ import { Gates } from './gates.js'
 import { Vario } from './vario.js'
 import { FlightControls } from './controls.js'
 import { UI } from './ui.js'
-import { buildScenery } from './scenery.js'
 import { SnowSpray } from './spray.js'
-import { Forest } from './trees.js'
 import * as settings from './settings.js'
-import { PostFX } from './postfx.js'
 import { Atmosphere } from './atmosphere.js'
 import { currentRef, regionById, placeRegion, regionRef, switchRegion, CHAMONIX } from './regions.js'
 import { buildTasks, liftSetup, findPeaks, dailyRegionId, todayPrague, TASK_LABEL } from './tasks.js'
 import { loadPlaces, placeById, nearestPlace, localPlaces, townUnder } from './places.js'
 import { activeEvent, Snowfall, Bonfires } from './events.js'
-import { loadOnlineTerrain, loadOnlineFar, loadPhoto } from './online-terrain.js'
-import { PhotoPatch } from './photo-patch.js'
-import { FineTerrain } from './fine-terrain.js'
-import { Buildings } from './buildings.js'
-import { WaterMask } from './water-mask.js'
-import { installHaze } from './haze.js'
+import { loadOnlineTerrain, loadPhoto } from './online-terrain.js'
+import { World } from './gfx/world.js'
+import { ORDER } from './gfx/levels.js'
 import { track, trackVisit, once, fpsBucket } from './stats.js'
-import { IMAGERY } from './geo.js'
 import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
 import {
   profile, recordFlight, getBest, setBest, pruneDaily, selectedGlider, selectGlider, addStamp, stampCount,
@@ -40,16 +32,18 @@ import { buildCard, shareChallenge } from './share.js'
 import { formatTime, formatDelta } from './ui.js'
 
 const TASK_TYPES = ['sprint', 'daily', 'race']
-const LEVELS = ['low', 'med', 'high']
+const LEVEL_NAME = { low: 'nízká', med: 'střední', high: 'vysoká', ultra: 'nejvyšší' }
 
 class Game {
   /** @param challenge výzva od kamaráda (z /api/ghost) nebo null */
-  constructor(region, terrain, weather, far, challenge = null) {
+  constructor(region, terrain, weather, world, challenge = null) {
     this._chal = challenge
     this.region = region
     this.terrain = terrain
     this.weather = weather
-    this.far = far
+    this.world = world
+    this.renderer = world.renderer
+    this.camera = world.camera
     this.today = todayPrague()
     pruneDaily(this.today)
     this.state = 'menu' // menu | flying | done | crashed
@@ -57,16 +51,16 @@ class Game {
     this.paused = false
     this.isTouch = matchMedia('(pointer: coarse)').matches
 
-    this._setupRenderer()
     this._setupScene()
-    this._applyQuality()
+    this.world.setLevel(world.level)
+    this.world.onHeight = () => this._seatMarks()
 
     this.controls = new FlightControls()
     this.vario = new Vario()
-    this.glider = new Glider(this.scene, GLIDERS[selectedGlider()])
-    this.glider.initTrails(this.scene)
+    this.glider = new Glider(world.scene, GLIDERS[selectedGlider()])
+    this.glider.initTrails(world.fxScene)
     this.recorder = new GhostRecorder()
-    this.ghost = new GhostPlayer(this.scene)
+    this.ghost = new GhostPlayer(world.fxScene)
     this.rival = null // { data, splits, ms, label, isChallenge } — s kým se v tomhle letu měřím
     this._camZoom = 1
     addEventListener('wheel', e => {
@@ -168,35 +162,28 @@ class Game {
     this.ui.onSens = v => this.controls.setSens(v)
     this.ui.onQuality = v => {
       settings.set('quality', v)
-      this._applyQuality()
-      this.ui.toast('Kvalita: ' + { auto: 'automaticky', low: 'nízká', med: 'střední', high: 'vysoká' }[v])
+      if (v === 'auto') settings.set('autoQ', null)
+      this._setLevel(startLevel(this.isTouch))
+      this.ui.toast('Kvalita: ' + (LEVEL_NAME[v] || 'automaticky'))
     }
+    this.controls.onPad = () => this.ui.toast('🎮 Řídí herní ovladač — šipkou si řízení vezmeš zpátky', 3600)
     this._syncSettings()
     document.getElementById('mute-btn').textContent = this.vario.muted ? '🔇' : '🔊'
     this._spawn()
 
-    this.clock = new THREE.Clock()
-    this.renderer.setAnimationLoop(() => this._tick())
-    addEventListener('resize', () => this._onResize())
-    // ladicí hák pro screenshotové kontroly (viz ?cas= ve weather.js)
-    if (new URLSearchParams(location.search).has('debug')) window.__wf = this
-  }
-
-  _setupRenderer() {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-    this._prMax = Math.min(devicePixelRatio, this.isTouch ? 1.6 : 2)
-    this._pr = this._prMax
-    this.renderer.setPixelRatio(this._pr)
-    this.renderer.setSize(innerWidth, innerHeight)
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.02
-    document.body.appendChild(this.renderer.domElement)
-    this.camera = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 2, 90000)
+    this._now = 0
+    const q = new URLSearchParams(location.search)
+    // ladicí háky pro screenshotové kontroly (viz ?cas= ve weather.js);
+    // ?dev navíc nespustí smyčku, hru krokuje skript přes __wf.tick(dt)
+    if (q.has('debug') || q.has('dev')) window.__wf = this
+    addEventListener('resize', () => this.world.resize())
+    if (q.has('dev')) return
+    let last = performance.now()
+    this.renderer.setAnimationLoop(now => { const dt = (now - last) / 1000; last = now; this.tick(Math.max(0.001, dt)) })
   }
 
   _setupScene() {
-    this.scene = new THREE.Scene()
+    const { scene, fxScene } = this.world
 
     // slunce podle skutečného času v místě oblasti
     const region = this.region
@@ -205,93 +192,6 @@ class Game {
     this.cond = deriveConditions(this.weather, this.sun.elevDeg, region.cloud,
       region.source === 'online' ? this.terrain.meta.hmax : 0)
 
-    // nálada dne: zataženo = měkčí slunce, víc rozptylu, šedavější opar
-    const cc = this.weather.cloudCover
-    // zlatá hodinka: nízké slunce = teplé světlo (skutečný čas v Chamonix)
-    const golden = Math.max(0, Math.min(1, 1 - this.sun.elevDeg / 22))
-    const sunCol = new THREE.Color(0xfff3dd).lerp(new THREE.Color(0xffb066), golden * 0.85)
-    // Světelný rozpočet: dřív dir 2,1 + hemi 0,85 přes už zapečený hillshade
-    // = přes trojnásobek, všechno vypálené do sytě zelené. Teď stínuje jen
-    // skutečné slunce a součet drží pod ~1,8, takže terén má tvar a barvu.
-    const sunLight = new THREE.DirectionalLight(sunCol, 1.5 * (1 - 0.5 * cc))
-    sunLight.position.copy(this.sunDir).multiplyScalar(20000)
-    this.scene.add(sunLight)
-    // oblohové světlo vyplňuje stíny domodra, odraz od země dozelena
-    // Oblohové světlo musí být silné: v horách svítí i stinná strana hřebene
-    // rozptýleným světlem oblohy (proto jsou stíny modré, ne černé).
-    // Barva musí být bledá: sytě modré nebe obarvilo celou severní stěnu
-    // masivu do ocelova, přitom sníh ve stínu je světle modrobílý.
-    // odraz od země zeleněji — sytá vegetace si říká o sytější bounce
-    this.scene.add(new THREE.HemisphereLight(0xc2d8ee, 0x86975e, 0.8 + 0.5 * cc))
-
-    // obloha: gradient + sluneční kotouč + opar u horizontu
-    // barva oparu se počítá dřív než obloha — sdílejí ji (viz uHorizon)
-    const fogCol = new THREE.Color().lerpColors(
-      new THREE.Color(0xcfe0ee), new THREE.Color(0xc2c9d1), cc)
-
-    const skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: {
-        uSunDir: { value: this.sunDir },
-        uHaze: { value: 0.5 + this.weather.cloudCover * 0.4 },
-        uGolden: { value: golden },
-        // obzor musí mít PŘESNĚ barvu oparu, jinak je vidět šev tam, kde
-        // vzdálené hory přecházejí do oblohy
-        uHorizon: { value: fogCol },
-      },
-      vertexShader: /* glsl */`
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: /* glsl */`
-        uniform vec3 uSunDir;
-        uniform float uHaze;
-        uniform float uGolden;
-        uniform vec3 uHorizon;
-        varying vec3 vDir;
-        void main() {
-          float h = max(vDir.y, 0.0);
-          vec3 zenith = mix(vec3(0.13, 0.34, 0.72), vec3(0.20, 0.28, 0.54), uGolden);
-          vec3 horizon = mix(uHorizon, vec3(0.98, 0.72, 0.45), uGolden * 0.7);
-          // mocnina 0.42 drží modrou níž k obzoru — obloha nad horami
-          // není bílá až do půli nebe
-          vec3 col = mix(horizon, zenith, pow(h, 0.42));
-          float s = max(dot(vDir, uSunDir), 0.0);
-          vec3 sunTint = mix(vec3(1.0, 0.93, 0.8), vec3(1.0, 0.62, 0.3), uGolden);
-          col += sunTint * (pow(s, 800.0) * 1.4 + pow(s, 32.0) * (0.18 + uGolden * 0.25));
-          // pod obzorem plynule do oparu, ať tam není ostrá hrana
-          col = mix(col, uHorizon, smoothstep(0.03, -0.08, vDir.y));
-          // Barvy nahoře jsou psané "jak to má vypadat na displeji", takže
-          // je tu převedeme do lineárního prostoru a necháme projít stejným
-          // tónovým mapováním jako zbytek scény. Bez toho vypadá obloha bez
-          // efektů jinak než s nimi (post-processing ji převáděl podruhé).
-          gl_FragColor = vec4(pow(col, vec3(2.2)) * 1.35, 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    })
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(70000, 32, 16), skyMat)
-    this.scene.add(this.sky)
-
-    // Vzdušná perspektiva: v horách je hloubka vidět hlavně přes opar.
-    // Lineární mlha ubírala i ve 20 km sotva pětinu, takže vzdálené hřebeny
-    // vypadaly jako kulisa nalepená na blízké. Exponenciální mlha odpovídá
-    // tomu, jak světlo v atmosféře ubývá doopravdy.
-    this.scene.fog = new THREE.FogExp2(fogCol, 0.000026 * (1 + cc * 0.5))
-    // opar houstne směrem dolů: údolí zastřená, hřebeny ostré (haze.js)
-    installHaze(this.terrain.heightPercentile(0.1))
-
-    this._fogDensity0 = this.scene.fog.density
-    // Horizont: skutečné Alpy do ~120 km (FarTerrain). Když se data
-    // nenačtou, zůstane aspoň zástěra pod okrajem mapy, ať není vidět
-    // do prázdna.
-    this.terrain.addTo(this.scene, { withSkirt: !this.far })
-    if (this.far) this.far.addTo(this.scene)
-    this.fakeHouses = buildScenery(this.scene, this.terrain, this.sun, region)
-    // les staví až _applyQuality() — jeho hustota závisí na nastavení
     this.tasks = buildTasks(region, this.terrain, this.today)
     // výzva na denní úkol nese trať dne, kdy ji kamarád letěl
     const ch = this._chal
@@ -302,7 +202,7 @@ class Game {
         this.tasks.daily = t
       }
     }
-    this.gates = new Gates(this.scene, this.terrain, this.cond.cloudBase - 250)
+    this.gates = new Gates(fxScene, this.terrain, this.cond.cloudBase - 250)
     // jedno pole termik pro všechny tratě: domovské stoupáky podél každé
     // z nich + uvítací stoupák 750 m před nosem po startu
     const { routes, forced, avoid } = liftSetup(this.tasks)
@@ -312,7 +212,7 @@ class Game {
     this.snowLineEff = this.terrain.ortho ? this.weather.snowLine : null
     if (this.event && this.event.id === 'vanoce') {
       if (this.terrain.ortho) this.snowLineEff = this.terrain.meta.hmin - 200 // bílé Vánoce všude
-      this.snowfall = new Snowfall(this.scene, this.cond.windVec)
+      this.snowfall = new Snowfall(fxScene, this.cond.windVec)
       this.gates.matNext.color.set(0xffd23f)
       this.gates.beam.material.color.set(0xffd23f)
     }
@@ -321,47 +221,19 @@ class Game {
       const sites = findPeaks(this.terrain, this.terrain.sizeX / 2, this.terrain.sizeZ / 2, { maxR: 14000 }).slice(0, 10)
         .filter(p => !avoid.some(a => Math.hypot(a.x - p.x, a.z - p.z) < 900))
       for (const p of sites) { p.y = this.terrain.heightAt(p.x, p.z); forced.push(p) }
-      this.bonfires = new Bonfires(this.scene, sites)
+      this.bonfires = new Bonfires(fxScene, sites)
     }
-    this.lift = new LiftField(this.scene, this.terrain, this.cond, this.sunDir, routes,
+    this.lift = new LiftField(fxScene, this.terrain, this.cond, this.sunDir, routes,
       { thermal: region.thermal, ridge: region.ridge, forced, avoid })
 
-    // stíny až tady: potřebují znát slunce (terén se staví dřív) i mraky
-    this.terrain.applyShadows(this.sunDir, this.lift.cloudShadowTexture(this.sunDir, this.terrain))
-
-    // nálada dne: ranní inverze, cirry, dešťové clony, sněžné vlajky, glare
-    this.atmo = new Atmosphere(this.scene, this.terrain, this.weather, this.cond, this.sun, this.sunDir,
+    // nálada dne: ranní inverze, dešťové clony, sněžné vlajky, duha
+    this.atmo = new Atmosphere(fxScene, this.terrain, this.weather, this.cond, this.sun, this.sunDir,
       region.fogTop)
-    this.spray = new SnowSpray(this.scene)
-
-    // sníh podle skutečné sněhové čáry (jen nad fotkou — malovaný terén má vlastní)
-    const sl = this.snowLineEff
-    if (sl != null && this.terrain.ortho) {
-      this.terrain.u.uSnowLine.value = sl
-      this.terrain.u.uSnow.value = 0.84 // ne úplně krycí — pod sněhem zůstane znát kresba krajiny
-    }
-    // ostré výřezy snímku, které se drží kolem kluzáku: A ≈ 3 m/px (6 km),
-    // B ≈ 0,75 m/px (1,5 km, jen nízko nad zemí). Zapíná je _applyQuality.
-    const patchSrc = this.terrain.ortho && region.imagery.patch && IMAGERY[region.imagery.patch]
-    if (patchSrc) {
-      const u = this.terrain.u
-      this.patchA = new PhotoPatch(this.terrain, patchSrc.url, 15, { tex: u.uPatchA, rect: u.uPatchARect, on: u.uPatchAOn })
-      this.patchB = new PhotoPatch(this.terrain, patchSrc.url, 17, { tex: u.uPatchB, rect: u.uPatchBRect, on: u.uPatchBOn })
-    }
-
-    // Detail kolem kluzáku: jemný reliéf, skutečné domy a vodní hladiny.
-    // Co z toho se zapne, řídí _applyQuality.
-    const tu = this.terrain.u
-    this.fine = new FineTerrain(this.scene, this.terrain, {
-      source: region.fine.source, onSwap: () => this._onRelief(),
+    this.spray = new SnowSpray(fxScene)
+    this.world.setDay({
+      sunDir: this.sunDir, elev: this.sun.elevDeg, weather: this.weather, fog: this.atmo.fog,
+      base: this.cond.cloudBase + 40, snowLine: this.snowLineEff,
     })
-    this.terrain.fine = this.fine
-    this.buildings = new Buildings(this.scene, this.terrain)
-    this.water = new WaterMask(this.terrain, { tex: tu.uWater, rect: tu.uWaterRect, on: tu.uWaterOn })
-    // za soumraku se v oknech rozsvítí; hladina odráží dnešní oblohu
-    tu.uDusk.value = Math.max(0, Math.min(1, (7 - this.sun.elevDeg) / 11))
-    tu.uSky.value.setRGB(0.26, 0.40, 0.60).lerp(new THREE.Color(0.50, 0.53, 0.57), cc)
-      .lerp(new THREE.Color(0.75, 0.50, 0.32), golden * 0.5)
 
     // kolem čeho krouží kamera v menu: masiv Mont Blancu / domovský bod oblasti
     if (region.menuLook) {
@@ -424,7 +296,8 @@ class Game {
     this.launch = null
     if (this.runMode === 'free' && this.region.source === 'online') {
       const home = this.task.gates[this.task.gates.length - 1]
-      this.launch = { t: 0, s: 0, x: home.x, z: home.z, hd: this.task.start.heading }
+      const f = this._field || { x: home.x, z: home.z, heading: this.task.start.heading }
+      this.launch = { t: 0, s: 0, x: f.x, z: f.z, hd: f.heading }
       this._updateLaunch(0)
       this._updateCamera(1)
       this.ui.toast('🪝 Start navijákem — drž se, lano tě vytáhne do 380 m', 3200)
@@ -491,6 +364,12 @@ class Game {
     this.markTotal = d.marks.length
     for (const m of this.local.marks) m.y = this.terrain.surfaceAt(m.x, m.z) + 70
     this._near = []
+  }
+
+  /** Najít u domovského bodu volné pole pro start navijákem (na pozadí). */
+  async findField() {
+    const g = this.tasks.sprint.gates, home = g[g.length - 1], w = this.cond.windVec, k = Math.max(0.1, w.length())
+    this._field = await this.world.land.ask('field', { x: home.x, z: home.z, wind: [w.x / k, w.z / k] })
   }
 
   /** Dvakrát za vteřinu: nad kterou obcí jsem, co mám na dohled, razítka. */
@@ -661,72 +540,35 @@ class Game {
     }
   }
 
-  /** Jemný reliéf se pod kluzákem vyměnil → stromy a domy posadit na nový povrch. */
-  _onRelief() {
-    if (this.forest) this.forest.reseat()
-    this.buildings.reseat()
+  /** Výšky se zpřesnily → popisky míst posadit na nový povrch. */
+  _seatMarks() {
     if (this.local) for (const m of this.local.marks) m.y = this.terrain.surfaceAt(m.x, m.z) + 70
   }
 
-  /** 'auto' → podle zařízení (a podle toho, jak na něm hra běžela); jinak co si hráč vybral. */
-  _quality() {
-    const q = settings.get('quality')
-    if (q === 'low' || q === 'med' || q === 'high') return q
-    const base = this.isTouch ? 'med' : 'high'
-    const cap = settings.get('autoQ') // strop, na který hra sama slezla kvůli plynulosti
-    return LEVELS.indexOf(cap) >= 0 && LEVELS.indexOf(cap) < LEVELS.indexOf(base) ? cap : base
+  _setLevel(level) {
+    if (level !== this.world.level) this.world.setLevel(level)
   }
 
   /**
-   * Automatická kvalita: když ani nejnižší rozlišení nedrží plynulost, slézt
-   * o stupeň níž (vysoká → střední → nízká) a zapamatovat si to pro příště.
-   * Jen když si hráč kvalitu nevybral sám. Volá se každé 2 s z _tick.
+   * Plynulost: nejdřív ubrat rozlišení, pak teprve stupeň kvality. Když si
+   * hráč stupeň vybral sám, mění se jen rozlišení. Naučený strop se pamatuje.
    */
-  _autoQuality() {
-    const manual = ['low', 'med', 'high'].includes(settings.get('quality'))
-    const q = this._quality()
-    if (manual || q === 'low' || this.state !== 'flying' || this.paused || document.hidden) { this._slowN = 0; return }
-    // „pomalu“ = pod 27 snímků, i když už se kreslí v nejnižším rozlišení
-    this._slowN = (this._fps < 27 && this._pr <= 1) ? (this._slowN || 0) + 1 : 0
-    if (this._slowN < 4) return // 8 vteřin v kuse, ne jedno zaškobrtnutí při načítání
-    this._slowN = 0
-    const next = LEVELS[LEVELS.indexOf(q) - 1]
-    settings.set('autoQ', next)
-    this._applyQuality()
-    this._fps = 40 // nové měření od čistého stolu
-    track('quality_down')
-    this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${next === 'med' ? 'střední' : 'nízkou'} (změníš v ⚙)`, 4200)
-  }
-
-  /** Přestavět les, dohlednost a rozlišení podle kvality (platí hned). */
-  _applyQuality() {
-    const q = this._quality()
-    this._prMax = Math.min(devicePixelRatio, { low: 1, med: 1.5, high: 2 }[q])
-    this._pr = this._prMax
-    this.renderer.setPixelRatio(this._pr)
-    // nižší kvalita = hustší opar, tím se schová kratší dohlednost
-    this.scene.fog.density = this._fogDensity0 * { low: 1.8, med: 1.25, high: 1 }[q]
-    if (this.forest) this.forest.dispose()
-    this.forest = new Forest(this.scene, this.terrain, q, { ...this.region, snowLine: this.snowLineEff })
-    // ostré výřezy snímku: na nízké kvalitě žádné (šetří data i paměť),
-    // na střední jen hrubší, na vysoké oba
-    if (this.patchA) this.patchA.setEnabled(q !== 'low')
-    if (this.patchB) this.patchB.setEnabled(q === 'high')
-    // jemný reliéf, domy a voda kolem kluzáku: nízká nic, střední menší okruh
-    const fs = this.region.fine.size
-    this.fine.setLevel({ low: 0, med: 384, high: 512 }[q], q === 'med' ? Math.round(fs * 0.8) : fs)
-    this.buildings.setLevel({ low: 0, med: 3, high: 4 }[q], q === 'med' ? 60 : 25)
-    this.water.setLevel({ low: 0, med: 3, high: 4 }[q])
-    if (this.fakeHouses) this.fakeHouses.visible = q === 'low' // jinak stojí skutečné domy z mapy
-    this.forest.update(this.camera.position.x, this.camera.position.z)
-
-    // obrazové efekty stojí několik celoobrazovkových průchodů — jen "vysoká"
-    if (q === 'high' && !this.postfx) {
-      this.postfx = new PostFX(this.renderer, this.scene, this.camera)
-    } else if (q !== 'high' && this.postfx) {
-      this.postfx.dispose()
-      this.postfx = null
-    }
+  _watchFps(dt) {
+    if (document.hidden || dt > 0.5) return
+    this._ema = (this._ema ?? 1 / 60) + (dt - (this._ema ?? 1 / 60)) * 0.03
+    this._fps = 1 / this._ema
+    this._seen = (this._seen || 0) + dt
+    if (this._seen < 5) return
+    const w = this.world, fps = this._fps, auto = !ORDER.includes(settings.get('quality'))
+    if (fps < 40) { this._slow = (this._slow || 0) + dt; this._fast = 0 } else { this._slow = 0; this._fast = fps > 57 ? (this._fast || 0) + dt : 0 }
+    if (this._slow > 4) {
+      this._slow = 0; this._seen = 2
+      const i = ORDER.indexOf(w.level)
+      if (w.scale > 0.75 && (fps > 26 || !auto || i === 0)) { w.scale = Math.max(0.72, w.scale - 0.14); w.resize() } else if (auto && i > 0) {
+        w.scale = 1; w.setLevel(ORDER[i - 1]); settings.set('autoQ', w.level); track('quality_down')
+        if (this.state === 'flying') this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${{ low: 'nízkou', med: 'střední', high: 'vysokou' }[w.level]} (změníš v ⚙)`, 4200)
+      } else if (w.scale > 0.5) { w.scale -= 0.1; w.resize() }
+    } else if (this._fast > 25 && w.scale < 1) { this._fast = 0; w.scale = Math.min(1, w.scale + 0.14); w.resize() }
   }
 
   _syncSettings() {
@@ -748,9 +590,6 @@ class Game {
   }
 
   _applyCamMode() {
-    // v kokpitu je nos 1,6 m před okem — bez posunu near roviny by zmizel
-    this.camera.near = this.camMode === 'cockpit' ? 1.2 : 2
-    this.camera.updateProjectionMatrix()
     this.ui.setViewUi(this.camMode)
   }
 
@@ -917,25 +756,11 @@ class Game {
     } catch (e) { console.warn('karta nevznikla:', e) }
   }
 
-  _tick() {
-    const rawDt = this.clock.getDelta()
+  /** Jeden snímek: simulace, kamera, obraz. */
+  tick(rawDt) {
     const dt = Math.min(rawDt, 0.05)
-    const t = this.clock.elapsedTime
-
-    // adaptivní kvalita: EMA fps → pixelRatio (plynulost > ostrost)
-    this._fps = (this._fps ?? 60) * 0.95 + (1 / Math.max(rawDt, 1e-3)) * 0.05
-    this._qT = (this._qT ?? 0) + rawDt
-    if (this._qT > 2) {
-      this._qT = 0
-      const prBefore = this._pr
-      if (this._fps < 45 && this._pr > 1) this._pr = Math.max(1, this._pr - 0.25)
-      else if (this._fps > 57 && this._pr < this._prMax) this._pr = Math.min(this._prMax, this._pr + 0.25)
-      if (this._pr !== prBefore) {
-        this.renderer.setPixelRatio(this._pr)
-        if (this.postfx) this.postfx.setSize(innerWidth, innerHeight)
-      }
-      this._autoQuality()
-    }
+    const t = this._now += rawDt
+    this._watchFps(rawDt)
 
     // pauza: svět stojí, běží jen kamera a odpočet návratu do hry
     if (this.paused) {
@@ -1049,52 +874,45 @@ class Game {
       if (this.bonfires) this.bonfires.update(dt)
       this.spray.update(dt, this.glider, this.terrain, innerHeight)
       this.glider.updateTrails()
-      // stíny mraků plují s mraky — přepéct občas (drift za 4 s je pod
-      // desetinou poloměru stínu, takže skok není vidět)
-      this._cloudShT = (this._cloudShT ?? 0) + dt
-      if (this._cloudShT > 4) {
-        this._cloudShT = 0
-        this.terrain.updateCloudShadows(this.lift.cloudShadowTexture(this.sunDir, this.terrain))
-      }
     }
     this.gates.update(this._worldT ?? t)
-    const gp = this.glider.pos
-    if (this.patchA) {
-      this.patchA.update(gp.x, gp.z)
-      // nejjemnější výřez má smysl jen nízko — z výšky ho oko nerozliší
-      if (gp.y - this.terrain.heightAt(gp.x, gp.z) < 900) this.patchB.update(gp.x, gp.z)
-    }
-    // detail se drží kolem kluzáku; v menu kolem místa, na které se dívá kamera
-    const fx = this.state === 'menu' ? this._menuCam.look.x : gp.x
-    const fz = this.state === 'menu' ? this._menuCam.look.z : gp.z
-    this.fine.update(fx, fz)
-    this.buildings.update(fx, fz)
-    this.water.update(fx, fz)
-    this.terrain.u.uTime.value = this._worldT ?? t
-    this.glider.updateShadow(this.terrain)
-    this.forest.update(this.camera.position.x, this.camera.position.z)
     this._updateCamera(dt)
 
-    // FOV dýchá s rychlostí (pocit svištění)
-    const fovT = 64 + Math.min(18, Math.max(0, (this.glider.v - 24) * 0.5))
-    if (Math.abs(this.camera.fov - fovT) > 0.1) {
-      this.camera.fov += (fovT - this.camera.fov) * Math.min(1, dt * 2.5)
-      this.camera.updateProjectionMatrix()
+    // zorné pole dýchá s rychlostí (pocit svištění); v kabině je nos těsně před okem
+    const cam = this.camera, inside = this.state !== 'menu' && this.camMode === 'cockpit'
+    const fovT = (inside ? 66 : 57) + Math.min(16, Math.max(0, (this.glider.v - 24) * 0.45)), near = inside ? 0.09 : 1
+    if (Math.abs(cam.fov - fovT) > 0.1 || cam.near !== near) {
+      cam.fov = cam.near !== near ? fovT : cam.fov + (fovT - cam.fov) * Math.min(1, dt * 2.5)
+      cam.near = near
+      cam.updateProjectionMatrix()
     }
-    this.sky.position.copy(this.camera.position)
-    if (this.snowfall) this.snowfall.update(dt, this.camera)
+    cam.updateMatrixWorld()
+    if (this.snowfall) this.snowfall.update(dt, cam)
     this._projectMarks()
-    this.atmo.updateGlare(this.camera, dt)
-    if (this.postfx) this.postfx.setThermals(this._shimmerCols(), this._worldT ?? t)
-    if (this.postfx) this.postfx.render()
-    else this.renderer.render(this.scene, this.camera)
+    this.atmo.updateRainbow(cam)
+
+    // letadlo: kormidla, budíky, slunce na laku
+    const g = this.glider, look = g.model.userData, s = this.launch || !g.surf ? { roll: 0, pitch: 0 } : g.surf
+    look.move(s.roll, -s.pitch, inside)
+    this._sunT = (this._sunT ?? 1) + dt
+    if (this._sunT > 0.1) {
+      this._sunT = 0; this._sunLit = this.world.sunAt(g.pos)
+      if (inside) look.panel({ v: g.v, alt: g.pos.y, vario: g.vario, heading: g.heading })
+    }
+    look.sun.value += (this._sunLit - look.sun.value) * Math.min(1, dt * 6)
+
+    // detail se drží kolem kluzáku; v menu kolem místa, na které se dívá kamera
+    const focus = this.state === 'menu' ? this._menuCam.look : g.pos
+    this.world.update(dt, this._worldT ?? t, focus, this.lift.clouds, this.atmo.rainCells.map(c => c.userData.cloud))
+    this.world.sky.setThermals(this._shimmerCols(), this._worldT ?? t)
+    this.world.render(dt, focus)
     if (this._shotPending) { this._shotPending = false; this._shareId = null; this._takeShot() }
   }
 
   _updateCamera(dt) {
     // v menu: pomalý orbit nad krajinou (Mont Blanc / domovský bod oblasti)
     if (this.state === 'menu') {
-      const t = this.clock ? this.clock.elapsedTime : 0
+      const t = this._now || 0
       const m = this._menuCam
       const ang = t * 0.045
       this.camera.position.set(
@@ -1109,23 +927,25 @@ class Game {
     // kokpit: kamera sedí pilotovi na místě, orientaci bere přímo z modelu
     // (nos = −z, stejně jako se dívá kamera) → vidíš křídla i sklon v zatáčce
     if (this.camMode === 'cockpit') {
-      _camTarget.set(0, 0.62, -1.5)
-      g.model.localToWorld(_camTarget)
+      g.model.updateMatrixWorld()
+      g.model.localToWorld(_camTarget.copy(g.model.userData.eye))
       this.camera.position.copy(_camTarget)
       this.camera.quaternion.copy(g.model.quaternion)
       return
     }
     // chase kamera za kluzákem, jemně zpožděná, výš při pohledu do údolí
-    const back = (26 + g.v * 0.25) * (this._camZoom || 1)
+    const back = (15 + g.v * 0.14) * (this._camZoom || 1)
     const sh = Math.sin(g.heading), ch = Math.cos(g.heading)
     _camTarget.set(
       g.pos.x - sh * back,
-      g.pos.y + 8.5,
+      g.pos.y + 1.6 + back * 0.27,
       g.pos.z + ch * back,
     )
     const k = Math.min(1, dt * 3.4)
     this.camera.position.lerp(_camTarget, k)
-    _lookTarget.set(g.pos.x + sh * 60, g.pos.y - 4, g.pos.z - ch * 60)
+    const floor = this.terrain.surfaceAt(this.camera.position.x, this.camera.position.z) + 1.6
+    if (this.camera.position.y < floor) this.camera.position.y = floor
+    _lookTarget.set(g.pos.x + sh * 60, g.pos.y - 2, g.pos.z - ch * 60)
     this.camera.lookAt(_lookTarget)
     this.camera.rotation.z += -g.bank * 0.35 // náklon horizontu v zatáčce
   }
@@ -1270,13 +1090,6 @@ class Game {
     const d = Math.hypot(g.x - this.glider.pos.x, g.y - this.glider.pos.y, g.z - this.glider.pos.z)
     this.ui.setGateInfo(this.gates.current + 1, this.gates.total, g.name, d, this._finalGlide())
   }
-
-  _onResize() {
-    this.camera.aspect = innerWidth / innerHeight
-    this.camera.updateProjectionMatrix()
-    this.renderer.setSize(innerWidth, innerHeight)
-    if (this.postfx) this.postfx.setSize(innerWidth, innerHeight)
-  }
 }
 
 function dirName(deg) {
@@ -1306,6 +1119,14 @@ async function resolveRegion(ref) {
   return place ? placeRegion(place, d.marks) : CHAMONIX
 }
 
+/** Stupeň kvality pro start: volba hráče, jinak podle zařízení a toho, co už na něm nešlo. */
+function startLevel(touch) {
+  const q = new URLSearchParams(location.search).get('kvalita') || settings.get('quality')
+  if (ORDER.includes(q)) return q
+  const base = touch ? 'low' : 'high', cap = ORDER.indexOf(settings.get('autoQ'))
+  return cap >= 0 && cap < ORDER.indexOf(base) ? ORDER[cap] : base
+}
+
 async function boot() {
   // odkaz na výzvu nese i oblast, nad kterou se letěla — ta má přednost
   let challenge = null
@@ -1321,31 +1142,26 @@ async function boot() {
     region = CHAMONIX
   }
   loadingEl.textContent = `Načítám: ${region.name}… ⛰`
-  const q = settings.get('quality')
-  const auto = q !== 'high' && q !== 'med' && q !== 'low'
-  const lowEnd = q === 'low' || (auto && (matchMedia('(pointer: coarse)').matches || settings.get('autoQ') === 'low'))
+  const level = startLevel(matchMedia('(pointer: coarse)').matches)
   const weatherP = loadWeather(region.center.lat, region.center.lon)
 
   const onProgress = text => { loadingEl.textContent = `${region.name} — ${text}` }
   const baked = region.source === 'baked'
   // výšky (+ skutečné pokrytí u Mont Blancu), pak letecký / satelitní snímek
   const d = baked ? await Terrain.loadBaked() : await loadOnlineTerrain(region, { onProgress })
-  const photo = await loadPhoto(region, d.meta, { orthoZ: lowEnd ? 12 : 13, onProgress })
-  const terrain = new Terrain(d.meta, d.heights, d.cover || photo.cover, photo.ortho,
-    { gain: region.imagery.gain, sat: region.imagery.sat, lift: region.imagery.lift, photoRGB: photo.rgb })
-  // daleký horizont je bonus — když se nepovede, hra se rozjede bez něj
-  let far = null
-  try {
-    if (baked) far = await FarTerrain.load(terrain, lowEnd ? 2 : 1)
-    else {
-      const f = await loadOnlineFar(region)
-      far = new FarTerrain(f.meta, f.heights, terrain, lowEnd ? 2 : 1)
-    }
-  } catch (e) { console.warn('horizont nenačten:', e) }
-  const game = new Game(region, terrain, await weatherP, far, challenge)
+  const photo = await loadPhoto(region, d.meta, { orthoZ: level === 'low' ? 12 : 13, onProgress })
+  const terrain = new Terrain(d.meta, d.heights, d.cover || photo.cover, photo.ortho)
+  onProgress('Stavím krajinu a mraky…')
+  const world = new World(terrain, baked, level)
+  await world.load(k => onProgress(`Stavím krajinu a mraky… ${Math.round(k * 100)} %`))
+  const game = new Game(region, terrain, await weatherP, world, challenge)
+  onProgress('Sázím stromy…')
+  if (!new URLSearchParams(location.search).has('dev')) await world.warm(game._menuCam.look)
   loadingEl.style.display = 'none'
+  document.body.classList.add('ready')
   trackVisit(game.isTouch, region.custom ? 'obec' : baked ? 'alps' : 'cz')
   // obce a místa pod křídlem — nad Českem; dotáhnou se na pozadí
+  if (!baked) game.findField().catch(e => console.warn('pole pro start nenalezeno:', e))
   if (!baked) loadPlaces().then(d => game.setPlaces(d)).catch(e => console.warn('místa nenačtena:', e))
   return region
 }

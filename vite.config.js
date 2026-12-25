@@ -94,8 +94,9 @@ const apiPlugin = {
 }
 
 export default defineConfig({
-  server: { host: true, port: 5185 },
-  preview: { host: true, port: 5185 },
-  build: { target: 'es2019' },
+  server: { host: true, port: 5189 },
+  preview: { host: true, port: 5189 },
+  build: { target: 'es2022', chunkSizeWarningLimit: 2500 },
+  worker: { format: 'es' },
   plugins: [apiPlugin],
 })

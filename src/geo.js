@@ -82,7 +82,13 @@ export const IMAGERY = {
     note: 'Ortofoto © IGN-F / Géoplateforme',
     link: 'https://www.etalab.gouv.fr/licence-ouverte-open-licence/',
   },
-  // Sentinel-2 cloudless 2016 — CC BY 4.0, celý svět, ~10 m/px (jen k zapečení).
+  // SWISSIMAGE — otevřená data swisstopo, jen Švýcarsko.
+  swiss: {
+    url: (z, x, y) => `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/${z}/${x}/${y}.jpeg`,
+    note: '© swisstopo',
+    link: 'https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices',
+  },
+  // Sentinel-2 cloudless 2016 — CC BY 4.0, celý svět, ~10 m/px.
   s2: {
     url: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/${z}/${y}/${x}.jpg`,
     note: 'Sentinel-2 cloudless © EOX (Copernicus Sentinel 2016)',
@@ -123,9 +129,15 @@ export function mercFrame(meta, z) {
 export const OSM_TILEJSON = 'https://tiles.openfreemap.org/planet'
 export const OSM_NOTE = '© OpenStreetMap, OpenFreeMap'
 
-/** Výškopis ČR 2 m (DMR 5G © ČÚZK, otevřená data) — výřez jako LERC, bbox v EPSG:3857. */
-export const DMR5G_URL = (x0, y0, x1, y1, n) =>
-  'https://ags.cuzk.gov.cz/arcgis2/rest/services/dmr5g/ImageServer/exportImage' +
+/** Výšky ČR z ČÚZK (otevřená data) jako LERC, bbox v EPSG:3857: 'dmr5g' holý terén, 'dmp' povrch i s lesy a domy. */
+export const elevationUrl = (service, x0, y0, x1, y1, n, tolerance = 0.1) =>
+  `https://ags.cuzk.gov.cz/arcgis2/rest/services/${service}/ImageServer/exportImage` +
   `?bbox=${x0.toFixed(2)},${y0.toFixed(2)},${x1.toFixed(2)},${y1.toFixed(2)}&bboxSR=3857&imageSR=3857` +
   `&size=${n},${n}&interpolation=RSP_BilinearInterpolation&format=lerc&pixelType=F32` +
-  '&compressionTolerance=0.1&f=image'
+  `&compressionTolerance=${tolerance}&f=image`
+
+/** Výšky terénu ve Francii (IGN RGE ALTI) jako holá 32bitová čísla. */
+export const IGN_DTM_URL = (x0, y0, x1, y1, n) =>
+  'https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES' +
+  `&STYLES=&CRS=EPSG:3857&BBOX=${x0.toFixed(2)},${y0.toFixed(2)},${x1.toFixed(2)},${y1.toFixed(2)}&WIDTH=${n}&HEIGHT=${n}` +
+  '&FORMAT=image/x-bil;bits=32'

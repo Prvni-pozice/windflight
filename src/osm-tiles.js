@@ -1,8 +1,8 @@
 // osm-tiles.js — vektorové dlaždice OpenStreetMap (OpenFreeMap, bez klíče,
-// zoom 14 ≈ 1,6 km): z každé se vytáhnou jen budovy a vodní plochy a zbytek
+// zoom 14 ≈ 1,6 km): z každé se vytáhnou budovy, kostely, vodní plochy a lesy a zbytek
 // se zahodí (dlaždice centra Prahy má 750 kB, budovy z ní jsou zlomek).
 // Souřadnice zůstávají v jednotkách dlaždice (0–4096) — do metrů mapy si je
-// převádí odběratel (buildings.js, water-mask.js).
+// převádí odběratel (gfx/worker.js).
 import Pbf from 'pbf'
 import { VectorTile } from '@mapbox/vector-tile'
 import { OSM_TILEJSON } from './geo.js'
@@ -81,10 +81,26 @@ function parse(buf) {
       if (polys.length) water.push({ extent: w.extent, polys })
     }
   }
-  return { buildings, water }
+  const wood = [], c = t.layers.landcover
+  if (c) {
+    for (let i = 0; i < c.length; i++) {
+      const f = c.feature(i)
+      if (f.type !== 3 || f.properties.class !== 'wood') continue
+      const polys = polygonsOf(f.loadGeometry())
+      if (polys.length) wood.push({ extent: c.extent, polys })
+    }
+  }
+  const churches = [], q = t.layers.poi // [x, y] v dílech dlaždice 0–1
+  if (q) {
+    for (let i = 0; i < q.length; i++) {
+      const f = q.feature(i)
+      if (f.properties.class === 'place_of_worship') { const p = f.loadGeometry()[0][0]; churches.push([p.x / q.extent, p.y / q.extent]) }
+    }
+  }
+  return { buildings, water, wood, churches }
 }
 
-/** @returns Promise<{ buildings, water } | null> — null, když dlaždice není */
+/** @returns Promise<{ buildings, water, wood, churches } | null> — null, když dlaždice není */
 export function osmTile(x, y) {
   const key = x + '/' + y
   let p = cache.get(key)

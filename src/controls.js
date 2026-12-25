@@ -23,6 +23,7 @@ export class FlightControls {
     this.tiltAvailable = false   // povolení uděleno → jde nabídnout režim náklonu
     this.mode = settings.get('controlMode') === 'touch' ? 'touch' : 'tilt'
     this.invertY = !!settings.get('invertY')
+    this.pads = {}               // stav herních ovladačů, viz _pad()
     this.sens = Math.max(0.6, Math.min(1.8, +settings.get('tiltSens') || 1))
 
     addEventListener('keydown', e => { this.keys[e.code] = true })
@@ -245,6 +246,28 @@ export class FlightControls {
     bind(dnEl, 'thrDnHeld')
   }
 
+  /**
+   * Ovladač, který právě řídí, nebo null. Jako gamepad se hlásí i věci, co
+   * jím nejsou (volanty, páky, virtuální zařízení), a mívají osu trvale na
+   * kraji — letadlo pak samo klesalo. Řídí proto, kdo naposled pohnul:
+   * ovladač změnou páčky, klávesnice (nebo tah myší) si řízení vezme zpět.
+   */
+  _pad() {
+    const list = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : []
+    const k = this.keys
+    const keyed = this.mouse.active || this.stick.active || k.ArrowUp || k.ArrowDown || k.ArrowLeft || k.ArrowRight || k.KeyA || k.KeyD
+    let out = null
+    for (const p of list) {
+      if (!p || p.connected === false || p.axes.length < 2) continue
+      const id = p.index + p.id, v = [p.axes[0], p.axes[1]]
+      if (!this.pads[id] || keyed) this.pads[id] = { rest: v, on: false }
+      const st = this.pads[id]
+      if (!st.on && v.some((x, i) => Math.abs(x - st.rest[i]) > 0.2)) { st.on = true; if (this.onPad) this.onPad(p.id) }
+      if (st.on && !out) out = p
+    }
+    return out
+  }
+
   getInput() {
     let pitch = 0, roll = 0
 
@@ -272,11 +295,11 @@ export class FlightControls {
     }
 
     // gamepad: levá páčka (deadzone 0.15), zatažení = stoupat
-    const gp = typeof navigator !== 'undefined' && navigator.getGamepads && navigator.getGamepads()[0]
-    if (gp) {
+    const pad = this._pad()
+    if (pad) {
       const dz = v => Math.abs(v) < 0.15 ? 0 : v
-      roll += dz(gp.axes[0] || 0)
-      pitch += -s * dz(gp.axes[1] || 0)
+      roll += dz(pad.axes[0] || 0)
+      pitch += -s * dz(pad.axes[1] || 0)
     }
 
     // klávesnice — jako knipl: šipka dolů = přitáhnout (stoupá), nahoru = potlačit

@@ -2,7 +2,6 @@
 // svazích (částicové víry + kumulus + kroužící ptáci), svahové proudění na
 // návětrných hřebenech, klesání v závětří. Jádro hry: pilot čte krajinu.
 import * as THREE from 'three'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 
 function mulberry32(seed) {
   let a = seed >>> 0
@@ -14,142 +13,7 @@ function mulberry32(seed) {
   }
 }
 
-/**
- * Materiál mraku. Mrak není matný povrch — světlo jím prochází a rozptyluje
- * se, takže vršek svítí, boky jsou perleťové a základna je šedomodrá.
- * Lambert tohle neumí (spodek by dobarvila zelená ze země), proto pár řádek
- * vlastního shaderu: barva podle sklonu normály + teplý přísvit od slunce
- * + stříbrné lemování, když se díváš přes mrak proti slunci.
- * Paletu jde přebít (tmavé dešťové mraky v atmosphere.js).
- */
-export function cloudMaterial(sunDir, {
-  base = new THREE.Color(0.62, 0.66, 0.74),  // šedomodrá základna
-  top = new THREE.Color(1.0, 0.99, 0.97),    // osvětlený vrchol
-  boost = 1.5,
-  erode = 1.6,
-} = {}) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uSun: { value: sunDir.clone() },
-      uBase: { value: base },
-      uTop: { value: top },
-      uBoost: { value: boost },
-      uErode: { value: erode },
-    },
-    vertexShader: /* glsl */`
-      varying vec3 vN;
-      varying vec3 vW;
-      void main() {
-        vN = normalize(mat3(modelMatrix) * normal);
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vW = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }`,
-    fragmentShader: /* glsl */`
-      uniform vec3 uSun;
-      uniform vec3 uBase;
-      uniform vec3 uTop;
-      uniform float uBoost;
-      uniform float uErode;
-      varying vec3 vN;
-      varying vec3 vW;
-
-      // hodnotový šum ve světových metrech — kotví se na mrak, takže
-      // se struktura nechvěje, když kolem něj hráč prolétá
-      float h31(vec3 p) {
-        p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419));
-        p *= 17.0;
-        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-      }
-      float vnoise(vec3 x) {
-        vec3 i = floor(x), f = fract(x);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x),
-              mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
-          mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x),
-              mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z);
-      }
-      float fbm(vec3 p) {
-        return vnoise(p) * 0.55 + vnoise(p * 2.7) * 0.28 + vnoise(p * 6.3) * 0.17;
-      }
-
-      void main() {
-        vec3 n = normalize(vN);
-        vec3 V = normalize(vW - cameraPosition);
-
-        // OBRYSOVÁ EROZE: kumulus není koule, okraje má rozdrbané do
-        // chuchvalců. Odhryzáváme jen tam, kde plocha uhýbá od pohledu
-        // (tedy na siluetě) — uvnitř zůstane mrak plný, jinak by prosvítal.
-        float fb = fbm(vW / 46.0);
-        float edge = pow(1.0 - abs(dot(n, V)), 1.7);
-        if (fb < (edge - 0.42) * 1.35 * uErode) discard;
-
-        float up = n.y * 0.5 + 0.5;                 // 1 = vzhůru, 0 = dolů
-        // světlo jde shora A od slunce: přivrácený bok svítí, odvrácený
-        // zůstává v modrošedém stínu — teprve tím je z koulí objem
-        float toSun = dot(n, normalize(uSun)) * 0.5 + 0.5;
-        vec3 col = mix(uBase, uTop, smoothstep(0.18, 0.90, up * 0.6 + toSun * 0.4));
-        // šum i do barvy: chuchvalce dostanou vlastní světlo a stín, takže
-        // mrak vypadá jako objem, ne jako natřená skořápka
-        col *= 0.90 + 0.20 * smoothstep(0.30, 0.72, fbm(vW / 21.0));
-        float sun = max(dot(n, normalize(uSun)), 0.0);
-        col += vec3(0.10, 0.08, 0.05) * pow(sun, 3.0); // přisvícení od slunce
-        // stříbrné lemování: mrak mezi mnou a sluncem prosvítá po obrysu
-        // (protisvětlo v mracích — bloom si ho pak přirozeně rozzáří)
-        float rim = pow(1.0 - abs(dot(n, V)), 3.0);
-        float behind = smoothstep(0.55, 0.92, dot(V, normalize(uSun)));
-        col += vec3(1.0, 0.98, 0.92) * rim * behind * 0.9;
-        // do lineárního prostoru a přes stejné tónové mapování jako scéna
-        // (viz stejná poznámka u oblohy v main.js)
-        gl_FragColor = vec4(pow(col, vec3(2.2)) * uBoost, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-  })
-}
-
 export class LiftField {
-  /**
-   * Mapa stínů kumulů promítnutá na terén. Stín NENÍ pod mrakem — leží tam,
-   * kam ho slunce odhodí, tedy o (výška mraku / tangens výšky slunce) dál.
-   * Ráno to bývají kilometry.
-   *
-   * Herně to není jen ozdoba: kumulus stojí nad termikou, takže tmavé fleky
-   * v krajině hráči prozradí, kde hledat stoupák.
-   *
-   * Vrací THREE.Texture, kde červený kanál = kolik stínu (0 = plné slunce).
-   */
-  cloudShadowTexture(sunDir, terrain, size = 512) {
-    const c = document.createElement('canvas')
-    c.width = c.height = size
-    const ctx = c.getContext('2d')
-    ctx.fillStyle = '#000'
-    ctx.fillRect(0, 0, size, size)
-    const sy = Math.max(0.08, sunDir.y)
-    for (const cl of this.clouds) {
-      const ground = terrain.heightAt(cl.position.x, cl.position.z)
-      const t = (cl.position.y - ground) / sy // délka paprsku k zemi
-      const x = cl.position.x - sunDir.x * t
-      const z = cl.position.z - sunDir.z * t
-      const u = x / terrain.sizeX * size
-      const v = z / terrain.sizeZ * size
-      // poloměr stínu zhruba jako mrak; nízké slunce ho protahuje, ale
-      // kruh je pro tenhle účel dost dobrý
-      const r = 420 / terrain.sizeX * size
-      const g = ctx.createRadialGradient(u, v, r * 0.25, u, v, r)
-      g.addColorStop(0, 'rgba(255,255,255,0.95)')
-      g.addColorStop(1, 'rgba(255,255,255,0)')
-      ctx.fillStyle = g
-      ctx.beginPath()
-      ctx.arc(u, v, r, 0, Math.PI * 2)
-      ctx.fill()
-    }
-    const tex = new THREE.CanvasTexture(c)
-    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping
-    return tex
-  }
-
   /**
    * routePoints: [{x,z}] — body všech tratí oblasti; podél nich jsou zaručené
    *   „domovské" termiky.
@@ -360,7 +224,7 @@ export class LiftField {
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
     this.particles = new THREE.Points(geo, new THREE.PointsMaterial({
-      color: 0xffffff, size: 30, transparent: true, opacity: 0.6,
+      color: 0xffffff, size: 15, transparent: true, opacity: 0.42,
       map: this._softSprite('255,242,200'), sizeAttenuation: true, depthWrite: false,
     }))
     this.group.add(this.particles)
@@ -368,77 +232,18 @@ export class LiftField {
     // svahové proudění: proudící částice na návětrných svazích (vidět, kde zvedá)
     this._buildRidgeViz(rng)
 
-    // Kumulus nad každou termikou — ukazuje strop stoupání.
-    // Tvar: plochá základna (tam končí stoupák) a květákovitý vršek, ne
-    // zploštělá koule. Dřív z toho byly olivové "létající talíře": průhledný
-    // Lambert prosvítal vlastními vnitřními stěnami a spodek dobarvovala
-    // zelená ze země. Teď je materiál neprůhledný a barvu si řídí sám.
-    this.clouds = []
-    const cloudMat = cloudMaterial(this.sunDir)
-    for (const th of this.thermals) {
-      const cl = new THREE.Group()
-      const parts = []
-      // spodní věnec: široké chuchvalce těsně nad základnou
-      const ring = 3 + (rng() * 3 | 0)
-      for (let p = 0; p < ring; p++) {
-        const a = p / ring * Math.PI * 2 + rng()
-        const rr = 150 + rng() * 90
-        const g = new THREE.SphereGeometry(rr, 10, 8)
-        // nestejné zploštění + pootočení, ať to nejsou balonky ze stejné formy
-        g.scale(0.85 + rng() * 0.5, 0.62 + rng() * 0.3, 0.85 + rng() * 0.5)
-        g.rotateY(rng() * Math.PI)
-        g.translate(Math.cos(a) * (120 + rng() * 130), rr * 0.3, Math.sin(a) * (120 + rng() * 130))
-        parts.push(g)
-      }
-      // vršek: menší koule výš — květák
-      const tops = 2 + (rng() * 2 | 0)
-      for (let p = 0; p < tops; p++) {
-        const rr = 90 + rng() * 110
-        const g = new THREE.SphereGeometry(rr, 10, 8)
-        g.scale(0.9 + rng() * 0.4, 0.8 + rng() * 0.45, 0.9 + rng() * 0.4)
-        g.translate((rng() - 0.5) * 220, 150 + rng() * 190, (rng() - 0.5) * 220)
-        parts.push(g)
-      }
-      // drobné chuchvalce po obvodu a na temeni rozbijí siluetu „pěti balonků“
-      const puffs = 5 + (rng() * 4 | 0)
-      for (let p = 0; p < puffs; p++) {
-        const a = rng() * Math.PI * 2, d = 90 + rng() * 240
-        const rr = 55 + rng() * 60
-        const g = new THREE.SphereGeometry(rr, 8, 6)
-        g.scale(1 + rng() * 0.4, 0.75 + rng() * 0.35, 1 + rng() * 0.4)
-        g.translate(Math.cos(a) * d, 40 + rng() * 230 * (1 - d / 400), Math.sin(a) * d)
-        parts.push(g)
-      }
-      const merged = mergeGeometries(parts)
-      // plochá základna: kumulus sedí na kondenzační hladině jako na skle —
-      // spodky koulí se přimáčknou k jedné rovině
-      const mp = merged.attributes.position
-      for (let v = 0; v < mp.count; v++) {
-        const y = mp.getY(v)
-        if (y < 30) mp.setY(v, 30 + (y - 30) * 0.12)
-      }
-      const mesh = new THREE.Mesh(merged, cloudMat)
-      cl.add(mesh)
-      cl.userData.cycle = rng()
-      const drift = (th.top - th.ground) * 0.11
-      const wl = Math.max(1, this.cond.windVec.length())
-      cl.position.set(
-        th.x + this.cond.windVec.x * drift / wl,
-        th.top + 140,
-        th.z + this.cond.windVec.z * drift / wl,
-      )
-      this.group.add(cl)
-      this.clouds.push(cl)
-    }
+    // Kumulus nad každou termikou — ukazuje strop stoupání. Kreslí ho objemové
+    // mraky (gfx/weathermap.js); tady je jen poloha, velikost a stáří.
+    this.clouds = this.thermals.map(th => ({ x: th.x, z: th.z, r: 800 + rng() * 420 + th.r * 0.9, k: 1, seed: rng(), cycle: rng() }))
 
     // ptáci: jednoduché "V" kroužící v termice = jistota stoupání
     this.birds = []
     const birdGeo = new THREE.BufferGeometry()
     birdGeo.setAttribute('position', new THREE.Float32BufferAttribute([
-      -14, 0, 0, 0, 3, 4, 0, 0, 0, 14, 0, 0, 0, 3, 4,
+      -5, 0, 0, 0, 1, 1.5, 0, 0, 0, 5, 0, 0, 0, 1, 1.5,
     ], 3))
     birdGeo.setIndex([0, 1, 2, 2, 1, 3, 1, 4, 3])
-    const birdMat = new THREE.MeshBasicMaterial({ color: 0x222222, side: THREE.DoubleSide })
+    const birdMat = new THREE.MeshBasicMaterial({ color: 0x222222, side: THREE.DoubleSide, transparent: true })
     for (const th of this.thermals) {
       if (!th.birds) continue
       const flock = []
@@ -482,7 +287,7 @@ export class LiftField {
     const geo2 = new THREE.BufferGeometry()
     geo2.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     this.ridge = new THREE.Points(geo2, new THREE.PointsMaterial({
-      color: 0xffffff, size: 20, transparent: true, opacity: 0.34,
+      color: 0xffffff, size: 12, transparent: true, opacity: 0.26,
       map: this._softSprite('214,232,248'), sizeAttenuation: true, depthWrite: false,
     }))
     this.group.add(this.ridge)
@@ -513,20 +318,13 @@ export class LiftField {
 
     // kumuly: pomalý drift po větru, zrod → rozpad (cyklus ~3 min)
     for (let ci = 0; ci < this.clouds.length; ci++) {
-      const cl = this.clouds[ci]
-      const th = this.thermals[ci]
-      cl.userData.cycle = (cl.userData.cycle + dt / 180) % 1
-      const cyc = cl.userData.cycle
-      const driftBase = (th.top - th.ground) * 0.11
-      cl.position.set(
-        th.x + wind.x * driftBase / wl + wind.x * cyc * 140,
-        th.top + 140 + cyc * 60,
-        th.z + wind.z * driftBase / wl + wind.z * cyc * 140,
-      )
+      const cl = this.clouds[ci], th = this.thermals[ci]
+      const cyc = cl.cycle = (cl.cycle + dt / 180) % 1
+      const drift = (th.top - th.ground) * 0.11
+      cl.x = th.x + wind.x * drift / wl + wind.x * cyc * 140
+      cl.z = th.z + wind.z * drift / wl + wind.z * cyc * 140
       const op = Math.sin(Math.PI * Math.min(1, cyc * 1.25)) // rychlý zrod, pomalý rozpad
-      cl.traverse(o => { if (o.isMesh) o.material.opacity = 0.92 * (0.35 + 0.65 * op) })
-      const sc2 = 0.7 + op * 0.4
-      cl.scale.set(sc2, sc2, sc2)
+      cl.k = 0.45 + 0.55 * op
     }
 
     // svahové částice: kloužou po svahu vzhůru a rozpouštějí se

@@ -1,0 +1,253 @@
+// sky.js — obloha, slunce, mraky a závěrečné zpracování obrazu.
+// Atmosféra je fyzikální (rozptyl světla ve vzduchu), mraky objemové: dá se
+// jimi proletět, vrhají stíny a mezi nimi jdou vidět paprsky. Obojí
+// z knihoven @takram/three-atmosphere a three-clouds (MIT).
+import * as THREE from 'three'
+import { Effect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode } from 'postprocessing'
+import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyMaterial, SunDirectionalLight } from '@takram/three-atmosphere'
+import { CloudsEffect } from '@takram/three-clouds'
+import { DataTextureLoader, STBNLoader, parseUint8Array } from '@takram/three-geospatial'
+import { DitheringEffect, LensFlareEffect } from '@takram/three-geospatial-effects'
+import { U } from './shading.js'
+import { WeatherMap, SIZE } from './weathermap.js'
+import { FxPass } from './fx.js'
+
+const RAD = Math.PI / 180, MAX_COLS = 3
+
+/** Závěrečné doladění: kontrast, sytost, teplá světla, vinětace. */
+class GradeEffect extends Effect {
+  constructor(shared) {
+    super('GradeEffect', /* glsl */`
+      uniform float sat, con, vig, warm;
+      void mainImage(const in vec4 c, const in vec2 uv, out vec4 o) {
+        vec3 x = c.rgb;
+        float l = dot(x, vec3(0.2126, 0.7152, 0.0722));
+        x = mix(vec3(l), x, sat);
+        x = mix(x, x * x * (3.0 - 2.0 * x), con);
+        x += warm * vec3(0.028, 0.006, -0.03) * smoothstep(0.25, 0.95, l) + warm * vec3(-0.004, 0.0, 0.006) * (1.0 - smoothstep(0.0, 0.35, l));
+        vec2 d = uv - 0.5; x *= 1.0 - vig * dot(d, d) * 1.6;
+        o = vec4(max(x, 0.0), c.a);
+      }`, { uniforms: shared })
+  }
+}
+const gradeUniforms = () => new Map([['sat', new THREE.Uniform(1.22)], ['con', new THREE.Uniform(0.5)], ['vig', new THREE.Uniform(0.3)], ['warm', new THREE.Uniform(1)]])
+
+/** Chvění horkého vzduchu nad svahem, ze kterého startuje termika. */
+class HeatEffect extends Effect {
+  constructor() {
+    super('HeatEffect', /* glsl */`
+      uniform float uT; uniform int uCount; uniform vec4 uCols[${MAX_COLS}]; uniform float uStr[${MAX_COLS}];
+      void mainUv(inout vec2 uv) {
+        for (int i = 0; i < ${MAX_COLS}; i++) {
+          if (i >= uCount) break;
+          vec4 c = uCols[i];
+          float dx = (uv.x - c.x) * aspect, dy = uv.y - c.y, r = max(c.z, 0.004), h = max(c.w, 0.004); // + = nad svahem
+          float m = exp(-(dx * dx) / (r * r)) * (dy >= 0.0 ? max(0.0, 1.0 - dy / h) : max(0.0, 1.0 + dy / (h * 0.3))) * uStr[i];
+          if (m < 0.004) continue;
+          float w1 = sin(uv.y * 210.0 - uT * 3.1 + uv.x * 40.0), w2 = sin(uv.y * 470.0 - uT * 5.3 + c.x * 60.0);
+          uv += vec2(w1 * 0.0040 + w2 * 0.0018, w1 * 0.0016) * m;
+        }
+      }
+      void mainImage(const in vec4 c, const in vec2 uv, out vec4 o) { o = c; }`, {
+      uniforms: new Map([['uT', new THREE.Uniform(0)], ['uCount', new THREE.Uniform(0)],
+        ['uCols', new THREE.Uniform(Array.from({ length: MAX_COLS }, () => new THREE.Vector4()))], ['uStr', new THREE.Uniform(new Float32Array(MAX_COLS))]]),
+    })
+  }
+}
+
+const cumulus = (o = {}) => ({ channel: 'r', altitude: 1500, height: 750, densityScale: 0.2, shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35, coverageFilterWidth: 0.6, shadow: true, ...o })
+const none = channel => ({ channel, height: 0, densityScale: 0 })
+
+export class Sky {
+  /** @param frame viz frame.js; opt = úroveň kvality (levels.js) */
+  constructor(renderer, scene, fxScene, camera, frame, opt) {
+    this.renderer = renderer; this.scene = scene; this.fxScene = fxScene; this.camera = camera; this.frame = frame; this.opt = opt
+    this.toECEF = frame.ecef()
+    this.rot = new THREE.Matrix3().setFromMatrix4(this.toECEF)
+    this.sunECEF = new THREE.Vector3(); this.sun = new THREE.Vector3(0, 1, 0)
+    U.uMap.value.set(frame.cx, frame.cz, 1 / frame.sx, 1 / frame.sz)
+
+    const light = this.light = new SunDirectionalLight({ distance: 900 })
+    light.worldToECEFMatrix.copy(this.toECEF)
+    light.castShadow = true
+    light.shadow.mapSize.setScalar(opt.shadow)
+    Object.assign(light.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, near: 1, far: 2600 })
+    light.shadow.bias = -0.0006; light.shadow.normalBias = 0.05
+    scene.add(light, light.target)
+
+    this.skyMat = new SkyMaterial({ sun: false, moon: false, ground: true, groundAlbedo: new THREE.Color(0.1, 0.12, 0.07) })
+    this.skyMat.worldToECEFMatrix.copy(this.toECEF)
+    this.envScene = new THREE.Scene()
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.skyMat); quad.frustumCulled = false
+    this.envScene.add(quad)
+    // světlo odražené od mraků: bez něj je stín pod oblačností moc tmavý a modrý
+    this.bounce = new THREE.Mesh(quad.geometry, new THREE.ShaderMaterial({
+      uniforms: { c: { value: new THREE.Color() } }, blending: THREE.AdditiveBlending, transparent: true, depthTest: false, depthWrite: false,
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 1.0, 1.0); }', fragmentShader: 'uniform vec3 c; void main(){ gl_FragColor = vec4(c, 1.0); }',
+    }))
+    this.bounce.frustumCulled = false; this.bounce.renderOrder = 2; this.envScene.add(this.bounce)
+    this.pmrem = new THREE.PMREMGenerator(renderer)
+    this.envDir = new THREE.Vector3(); this.envPower = 1.1
+  }
+
+  async load(progress = () => {}) {
+    const lib = '/lib/'
+    const L = (Cls, url, o) => new DataTextureLoader(Cls, parseUint8Array, o).loadAsync(lib + url)
+    const vol = n => ({ width: n, height: n, depth: n, format: THREE.RedFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, wrapR: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace })
+    const flat = async url => {
+      const t = await new THREE.TextureLoader().loadAsync(lib + url)
+      Object.assign(t, { minFilter: THREE.LinearMipMapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, colorSpace: THREE.NoColorSpace, needsUpdate: true })
+      return t
+    }
+    let k = 0; const step = p => p.then(v => { progress(++k / 6); return v })
+    const [atm, weather, turb, shape, detail, stbn] = await Promise.all([
+      step(new PrecomputedTexturesLoader({ format: 'exr', combinedScattering: false, higherOrderScattering: true }).setType(this.renderer).loadAsync(lib.slice(0, -1))),
+      step(flat('local_weather.png')), step(flat('turbulence.png')),
+      step(L(THREE.Data3DTexture, 'shape.bin', vol(128))), step(L(THREE.Data3DTexture, 'shape_detail.bin', vol(32))),
+      step(new STBNLoader().loadAsync(lib + 'stbn.bin')),
+    ])
+    Object.assign(this.skyMat, atm)
+    this.light.transmittanceTexture = atm.transmittanceTexture
+    this.map = new WeatherMap(this.renderer, this.frame, weather)
+    this._compose(atm, { turb, shape, detail, stbn })
+  }
+
+  _compose(atm, t) {
+    const { renderer, scene, camera, opt } = this
+    const composer = this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: opt.msaa })
+    composer.autoRenderToScreen = false
+    composer.addPass(new RenderPass(scene, camera))
+
+    const clouds = this.clouds = new CloudsEffect(camera)
+    Object.assign(clouds, atm)
+    clouds.worldToECEFMatrix.copy(this.toECEF)
+    clouds.localWeatherTexture = this.map.rt.texture; clouds.turbulenceTexture = t.turb
+    clouds.shapeTexture = t.shape; clouds.shapeDetailTexture = t.detail; clouds.stbnTexture = t.stbn
+    clouds.localWeatherRepeat.set(1, 1); clouds.localWeatherOffset.set(0, 0); clouds.turbulenceRepeat.set(10, 10)
+
+    const patch = (m, from, to) => { if (!m.fragmentShader.includes(from)) throw new Error('mraky: shader se změnil, oprava nesedí'); m.fragmentShader = m.fragmentShader.replaceAll(from, to); m.needsUpdate = true }
+    // Mapa počasí leží na naší herní mapě, ne na celé zeměkouli.
+    const e = new THREE.Vector3(), up = new THREE.Vector3(), s = new THREE.Vector3(); this.toECEF.extractBasis(e, up, s)
+    const v = a => `vec3(${a.x.toFixed(9)}, ${a.y.toFixed(9)}, ${a.z.toFixed(9)})`
+    for (const m of [clouds.shadowPass.currentMaterial, clouds.cloudsPass.currentMaterial]) {
+      patch(m, 'return getCubeSphereUv(position);', `vec3 n = normalize(position); return vec2(dot(n, ${v(e)}), dot(n, ${v(s)})) * ${(6378137 / SIZE).toFixed(6)} + 0.5;`)
+    }
+    // Knihovna ukládá vzdálenost k mraku v metrech do poloviční přesnosti (strop
+    // 65 504). Při nízkém slunci přeteče, z nekonečna vznikne NaN a historie
+    // snímků ho už nepustí — nebe zčerná. Oříznout u zdroje, pojistit v historii.
+    // Test přes bity: isnan() může překladač s rychlou matematikou (Metal) vypustit.
+    const bad = v => `if (any(equal(floatBitsToUint(${v}) & uvec4(0x7f800000u), uvec4(0x7f800000u)))) ${v} = `
+    patch(clouds.shadowPass.currentMaterial, 'outputColor = color;', `${bad('color')} vec4(6.0e4, 0.0, 0.0, 0.0);\n  if (color.x < 0.0) color = vec4(6.0e4, 0.0, 0.0, 0.0);\n  color = min(color, vec4(6.0e4)); outputColor = color;`)
+    patch(clouds.cloudsPass.currentMaterial, 'outputColor = color;', `${bad('color')} vec4(0.0);\n  outputColor = color;`)
+    patch(clouds.shadowPass.currentMaterial, 'outputDepthVelocity = vec3(color.x, velocity);', 'outputDepthVelocity = vec3(color.x, clamp(velocity, -8192.0, 8192.0));')
+    patch(clouds.shadowPass.resolveMaterial, 'vec4 clippedHistory =', `${bad('history')} current;\n  vec4 clippedHistory =`)
+    patch(clouds.cloudsPass.resolveMaterial, 'vec4 clippedColor =', `${bad('historyColor')} currentColor;\n  vec4 clippedColor =`)
+
+    const air = this.air = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: false, ...atm })
+    air.worldToECEFMatrix.copy(this.toECEF)
+    air.stbnTexture = t.stbn
+    // mraky už jsou v atmosféře započtené, jen se přikryjí přes obraz
+    const link = () => { air.overlay = clouds.atmosphereOverlay; air.shadowLength = clouds.atmosphereShadowLength }
+    clouds.events.addEventListener('change', link); link()
+    composer.addPass(new EffectPass(camera, clouds, air))
+
+    this.grade = gradeUniforms()
+    const tone = () => [new ToneMappingEffect({ mode: ToneMappingMode.AGX }), new GradeEffect(this.grade)]
+    this.flare = new LensFlareEffect({ intensity: 0.0022 }); this.flare.thresholdLevel = 6; this.flare.thresholdRange = 3
+    composer.addPass(this.toneFlare = new EffectPass(camera, this.flare, ...tone()))
+    composer.addPass(this.tonePlain = new EffectPass(camera, ...tone()))
+    this.heat = new HeatEffect()
+    composer.addPass(this.heatPass = new EffectPass(camera, this.heat)); this.heatPass.enabled = false // jen když je co chvět
+    composer.addPass(this.fx = new FxPass(this.fxScene, camera))
+    composer.addPass(this.lastPlain = new EffectPass(camera, new DitheringEffect()))
+    composer.addPass(this.lastAA = new EffectPass(camera, new SMAAEffect(), new DitheringEffect()))
+    this.lastPlain.renderToScreen = this.lastAA.renderToScreen = true
+    this.applyQuality(opt)
+  }
+
+  applyQuality(o) {
+    this.opt = o
+    const c = this.clouds
+    c.qualityPreset = o.clouds
+    c.resolutionScale = o.cloudScale
+    c.temporalUpscale = true
+    c.shadow.maxFar = 60000
+    c.clouds.maxRayDistance = o.cloudFar
+    c.clouds.maxShadowLengthRayDistance = 6e4
+    if (this.composer.multisampling !== o.msaa) this.composer.multisampling = o.msaa
+    this.toneFlare.enabled = o.flare; this.tonePlain.enabled = !o.flare
+    this.lastAA.enabled = !o.msaa; this.lastPlain.enabled = !!o.msaa
+    if (this.light.shadow.mapSize.x !== o.shadow) { this.light.shadow.mapSize.setScalar(o.shadow); this.light.shadow.map?.dispose(); this.light.shadow.map = null }
+    if (this.w) this.setWeather(this.w)
+  }
+
+  /** @param w { base: spodek kumulů, high: 0–1 vysoká oblačnost, rain: 0–1, fog: null | { from, top, strength }, haze } */
+  setWeather(w) {
+    const c = this.clouds
+    this.w = w
+    c.coverage = 0.33
+    c.cloudLayers.set([
+      cumulus({ altitude: w.base, height: 720 }),
+      w.rain ? cumulus({ channel: 'g', altitude: w.base - 160, height: 1900, densityScale: 0.32, shapeAmount: 0.8 }) : none('g'),
+      w.high > 0.02 ? { channel: 'b', altitude: 7500, height: 500, densityScale: 0.0016 + 0.0052 * w.high, shapeAmount: 0.4, shapeDetailAmount: 0, weatherExponent: 1, shapeAlteringBias: 0.35, coverageFilterWidth: 0.35 + 0.4 * w.high } : none('b'),
+      w.fog ? {
+        channel: 'a', altitude: w.fog.from, height: w.fog.top - w.fog.from, densityScale: 0.05 + 0.2 * w.fog.strength, shapeAmount: 0.18, shapeDetailAmount: 0, weatherExponent: 0,
+        shapeAlteringBias: 0.5, coverageFilterWidth: 1, densityProfile: { expTerm: 0, exponent: 0, linearTerm: -0.8, constantTerm: 1 },
+      } : none('a'),
+    ])
+    c.localWeatherVelocity.set(0, 0)
+    c.shapeVelocity.set(0, 0.0006, 0)
+    c.clouds.hazeDensityScale = w.haze ?? 3e-5
+    c.clouds.hazeExponent = 1e-3
+  }
+
+  /** @param dir směr ke slunci ve světě (jednotkový) */
+  setSun(dir) {
+    this.sun.copy(dir); this.sunECEF.copy(dir).applyMatrix3(this.rot).normalize()
+    for (const m of [this.skyMat, this.clouds, this.air, this.light]) m.sunDirection.copy(this.sunECEF)
+    U.uSunDir.value.copy(dir)
+    const e = this.elevation = Math.asin(dir.y) / RAD
+    // expozice: oko si na šero zvykne
+    this.exposure = e > 25 ? 4.9 : e > 8 ? 4.9 + (25 - e) / 17 * 5.6 : e > 0 ? 10.5 + (8 - e) / 8 * 6 : 16.5 + Math.min(6, -e) * 9
+    this.grade.get('warm').value = Math.max(0, Math.min(1, (22 - e) / 14))
+  }
+
+  /** Zataženo (0–1): míň přímého slunce, víc rozptýleného světla. */
+  setOvercast(k) { this.light.intensity = 1 - 0.72 * k; this.envPower = 1.1 + 0.8 * k }
+
+  /** Chvění nad zdroji termiky: cols [{x, y, r, h, s}] v souřadnicích obrazu. */
+  setThermals(cols, time) {
+    const n = Math.min(cols.length, MAX_COLS), g = this.heat.uniforms
+    this.heatPass.enabled = n > 0
+    g.get('uT').value = time; g.get('uCount').value = n
+    for (let i = 0; i < n; i++) { g.get('uCols').value[i].set(cols[i].x, cols[i].y, cols[i].r, cols[i].h); g.get('uStr').value[i] = cols[i].s }
+  }
+
+  _env() { // odlesky a rozptýlené světlo z oblohy; stačí, když se slunce pohne
+    if (this.envDir.distanceTo(this.sun) < 0.006) return
+    this.envDir.copy(this.sun)
+    const c = this.light.color, w = Math.max(0.05, Math.min(1, (this.elevation + 3) / 12)), l = c.r * 0.3 + c.g * 0.6 + c.b * 0.1
+    this.bounce.material.uniforms.c.value.setRGB(l * 0.35 + c.r * 0.65, l * 0.35 + c.g * 0.65, l * 0.35 + c.b * 0.65).multiplyScalar(0.03 * w)
+    const old = this.env
+    this.env = this.pmrem.fromScene(this.envScene, 0, 0.1, 100, { size: 128, position: new THREE.Vector3(this.frame.cx, 1200, this.frame.cz) })
+    this.scene.environment = this.env.texture; this.scene.environmentIntensity = this.envPower
+    old?.dispose()
+  }
+
+  /** @param focus bod, kolem kterého se počítají ostré stíny (letadlo) */
+  render(dt, focus) {
+    const L = this.light
+    L.target.position.copy(focus); L.target.updateMatrixWorld()
+    L.update()
+    this._env()
+    const s = this.clouds.atmosphereShadow
+    if (s?.map) {
+      U.uCloudMap.value = s.map; U.uCloudN.value = Math.min(4, s.cascadeCount); U.uCloudTop.value = s.topHeight
+      for (let i = 0; i < U.uCloudN.value; i++) U.uCloudMat.value[i].copy(s.matrices[i])
+    }
+    this.renderer.toneMappingExposure = this.exposure
+    this.composer.render(dt)
+  }
+
+  setSize(w, h) { this.composer?.setSize(w, h) }
+}

@@ -164,15 +164,31 @@ function fresh() {
     c.setInvertY(true)
     assert.ok(c.getInput().pitch > 0.1, 'po ⇅ dává tažení dolů nos dolů')
   }
-  // gamepad: páčka k sobě (axes[1] > 0) = přitáhnout
+  // gamepad: páčka k sobě (axes[1] > 0) = přitáhnout; řídí, až když se pohne
   {
-    setNavigator({ getGamepads: () => [{ axes: [0, 1] }] })
+    const pad = { index: 0, id: 'páka', connected: true, axes: [0, 0] }
+    setNavigator({ getGamepads: () => [pad] })
     const c = desktop()
+    c.getInput()
+    pad.axes = [0, 1]
     assert.ok(c.getInput().pitch < -0.1, 'páčka k sobě musí zvedat nos')
     c.setInvertY(true)
     assert.ok(c.getInput().pitch > 0.1, 'po ⇅ dává páčka k sobě nos dolů')
+  }
+  // zařízení s osou trvale na kraji (volant, virtuální ovladač) nesmí řídit
+  {
+    const ghost = { index: 0, id: 'fantom', connected: true, axes: [0, -1] }, real = { index: 2, id: 'gamepad', connected: true, axes: [0, 0] }
+    setNavigator({ getGamepads: () => [ghost, null, real] })
+    const c = desktop()
+    assert.equal(c.getInput().pitch, 0, 'nehybná osa na kraji neřídí')
+    real.axes = [0, 0.9]
+    assert.ok(c.getInput().pitch < -0.1, 'druhý ovladač v pořadí po pohnutí řídí')
+    c.keys.ArrowUp = true
+    assert.ok(c.getInput().pitch > 0.1, 'šipka si vezme řízení zpátky')
+    c.keys.ArrowUp = false
+    assert.equal(c.getInput().pitch, 0, 'a ovladač, se kterým nikdo nehýbe, zůstane odpojený')
     setNavigator({ getGamepads: () => [] })
   }
 }
 
-console.log('OK — ovládání drží dohodnutou konvenci (8 testů)')
+console.log('OK — ovládání drží dohodnutou konvenci (9 testů)')

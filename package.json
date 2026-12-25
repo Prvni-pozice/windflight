@@ -1,7 +1,7 @@
 {
   "name": "windflight",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,9 +12,14 @@
   },
   "dependencies": {
     "@mapbox/vector-tile": "^2.0.5",
+    "@takram/three-atmosphere": "^0.19.1",
+    "@takram/three-clouds": "^0.7.6",
+    "@takram/three-geospatial": "^0.9.1",
+    "@takram/three-geospatial-effects": "^0.6.4",
     "lerc": "^3.0.0",
     "pbf": "^4.0.2",
-    "three": "^0.170.0"
+    "postprocessing": "^6.39.6",
+    "three": "^0.182.0"
   },
   "devDependencies": {
     "geotiff": "^2.1.3",

@@ -6,6 +6,7 @@
 //  - přetažení pod ~60 km/h: čumák padá, chvilkově nejde řídit
 //  - vítr snáší kluzák (poloha = vzduchová rychlost + vítr)
 import * as THREE from 'three'
+import { buildGliderModel } from './gfx/glider-model.js'
 
 const G = 9.81
 export const V_MIN_SINK = 23   // m/s (~83 km/h) rychlost minimálního opadání
@@ -25,31 +26,31 @@ export const GLIDERS = {
     id: 'standard', name: 'Standard 15 m', note: 'vyvážený — klouzavost 42',
     vMinSink: V_MIN_SINK, vStall: V_STALL, vMax: V_MAX, sinkMin: SINK_MIN,
     kFast: 0.0042, kSlow: 0.010, vTrim: 27, vSpan: 17,
-    look: { body: 0xf2f4f6, accent: 0xd03a2c, span: 1 },
+    look: { type: 'standard', body: 0xf2f4f6, accent: 0xd03a2c, span: 1 },
   },
   blanik: {
     id: 'blanik', name: 'L-13 Blaník', note: 'pomalý a hodný — král termiky, přeskoky bolí',
     vMinSink: 19, vStall: 14, vMax: 50, sinkMin: 0.74,
     kFast: 0.0075, kSlow: 0.012, vTrim: 23, vSpan: 15,
-    look: { body: 0xc9ced3, accent: 0x2a5fa8, span: 1.06 },
+    look: { type: 'blanik', body: 0xc9ced3, accent: 0x2a5fa8, span: 1.06 },
   },
   orlik: {
     id: 'orlik', name: 'VT-116 Orlík', note: 'dřevěná klasika — lehký, obratný, klouzavost 32',
     vMinSink: 20, vStall: 14.5, vMax: 52, sinkMin: 0.66,
     kFast: 0.0060, kSlow: 0.011, vTrim: 24, vSpan: 16,
-    look: { body: 0xe9e2c8, accent: 0xc2452d, span: 1.04 },
+    look: { type: 'orlik', body: 0xe9e2c8, accent: 0xc2452d, span: 1.04 },
   },
   vso10: {
     id: 'vso10', name: 'VSO-10 Gradient', note: 'klubový závoďák z Orličan — rychlejší přeskoky, klouzavost 36',
     vMinSink: 22, vStall: 16, vMax: 60, sinkMin: 0.64,
     kFast: 0.0046, kSlow: 0.011, vTrim: 27, vSpan: 18,
-    look: { body: 0xf3f1ea, accent: 0x1f7a4a, span: 1 },
+    look: { type: 'vso10', body: 0xf3f1ea, accent: 0x1f7a4a, span: 1 },
   },
   racer: {
     id: 'racer', name: 'Závodní 18 m', note: 'rychlý a doletí daleko — hůř krouží, dřív se přetáhne',
     vMinSink: 26, vStall: 19, vMax: 68, sinkMin: 0.52,
     kFast: 0.0030, kSlow: 0.013, vTrim: 31, vSpan: 20,
-    look: { body: 0xf6f7f8, accent: 0x1d2b4a, span: 1.2 },
+    look: { type: 'racer', body: 0xf6f7f8, accent: 0x1d2b4a, span: 1.2 },
   },
 }
 
@@ -58,53 +59,7 @@ export function polarSink(v, spec = GLIDERS.standard) {
   return spec.sinkMin + (dv > 0 ? spec.kFast : spec.kSlow) * dv * dv
 }
 
-/** Model větroně (nos na −z). Sdílí ho hráč i duch (ten průsvitný). */
-export function buildGliderModel({ body = 0xf2f4f6, accent = 0xd03a2c, span = 1, ghost = false } = {}) {
-  const g = new THREE.Group()
-  const extra = ghost ? { transparent: true, opacity: 0.42, depthWrite: false } : {}
-  // Kluzák je v chase kameře pořád na očích, tak ať má lesk laminátu.
-  const white = new THREE.MeshPhongMaterial({ color: body, shininess: 70, specular: 0x9aa4ad, ...extra })
-  const red = new THREE.MeshPhongMaterial({ color: accent, shininess: 60, specular: 0x8a5c56, ...extra })
-
-  // trup: štíhlý, kapkovitý
-  const fus = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 6.4, 6, 10), white)
-  fus.rotation.x = Math.PI / 2
-  g.add(fus)
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.44, 10, 8), red)
-  nose.position.z = -3.6
-  nose.scale.z = 1.6
-  g.add(nose)
-  // kabina
-  const canopy = new THREE.Mesh(
-    new THREE.SphereGeometry(0.4, 10, 8),
-    new THREE.MeshPhongMaterial({
-      color: 0x2b3a4e, shininess: 110, specular: 0xcfe4ff,
-      transparent: true, opacity: ghost ? 0.3 : 0.75, depthWrite: !ghost,
-    }),
-  )
-  canopy.position.set(0, 0.32, -2.1)
-  canopy.scale.set(0.8, 0.62, 1.7)
-  g.add(canopy)
-  // křídla: rozpětí 15 m (× span), mírné vzepětí, barevné konce
-  for (const side of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(7.4 * span, 0.13, 1.05), white)
-    wing.position.set(side * 3.75 * span, 0.18 + 0.12, -1.4)
-    wing.rotation.z = side * 0.055
-    g.add(wing)
-    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.8), red)
-    tip.position.set(side * 7.35 * span, 0.32, -1.45)
-    tip.rotation.z = side * 0.055
-    g.add(tip)
-  }
-  // ocasní T-plochy
-  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.5, 0.9), white)
-  fin.position.set(0, 0.8, 3.2)
-  g.add(fin)
-  const stab = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.09, 0.7), red)
-  stab.position.set(0, 1.5, 3.25)
-  g.add(stab)
-  return g
-}
+export { buildGliderModel }
 
 const _gn = new THREE.Vector3()
 
@@ -232,6 +187,10 @@ export class Glider {
       } else this.crashed = true
     }
 
+    // koruny stromů a střechy (v testech bez grafiky nejsou)
+    if (!this.landed && terrain.obstacleAt && this.pos.y < terrain.obstacleAt(this.pos.x, this.pos.z)) this.crashed = true
+
+    this.surf = input // výchylky kormidel pro model
     this.syncModel()
   }
 
@@ -253,26 +212,6 @@ export class Glider {
   _buildModel(scene) {
     this.model = buildGliderModel(this.spec.look)
     scene.add(this.model)
-
-    // měkký stín na terénu — zásadní pro odhad výšky nad zemí
-    const shadowTex = (() => {
-      const c = document.createElement('canvas')
-      c.width = c.height = 64
-      const ctx = c.getContext('2d')
-      const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30)
-      grad.addColorStop(0, 'rgba(0,0,0,0.42)')
-      grad.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.fillStyle = grad
-      ctx.fillRect(0, 0, 64, 64)
-      const t = new THREE.CanvasTexture(c)
-      return t
-    })()
-    this.shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(16, 16),
-      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
-    )
-    this.shadow.rotation.x = -Math.PI / 2
-    scene.add(this.shadow)
   }
 
   /** Vlečky z konců křídel — viditelné při rychlém letu / utažené zatáčce. */
@@ -298,7 +237,7 @@ export class Glider {
     if (!this.trails) return
     const show = this.v > 36 || Math.abs(this.bank) > 0.72
     for (const tr of this.trails) {
-      tr.tip.set(tr.side * 7.35 * this.spec.look.span, 0.3, -1.45)
+      tr.tip.copy(this.model.userData.tips[tr.side < 0 ? 0 : 1])
       this.model.localToWorld(tr.tip)
       tr.pts.push(tr.tip.clone())
       if (tr.pts.length > 50) tr.pts.shift()
@@ -311,17 +250,5 @@ export class Glider {
       const target = show ? 0.42 : 0
       tr.line.material.opacity += (target - tr.line.material.opacity) * 0.12
     }
-  }
-
-  /** Stín: na terén pod kluzákem, slábne a roste s výškou. */
-  updateShadow(terrain) {
-    const gy = terrain.surfaceAt ? terrain.surfaceAt(this.pos.x, this.pos.z) : terrain.heightAt(this.pos.x, this.pos.z)
-    const agl = Math.max(0, this.pos.y - gy)
-    this.shadow.position.set(this.pos.x, gy + 1.5, this.pos.z)
-    const k = Math.max(0.25, 1 - agl / 900)
-    const sc = 1 + agl / 90
-    this.shadow.scale.set(sc, sc, 1)
-    this.shadow.material.opacity = k
-    this.shadow.rotation.z = -this.heading
   }
 }

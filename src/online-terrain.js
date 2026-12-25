@@ -182,11 +182,3 @@ export async function loadOnlineTerrain(region, { onProgress = () => {} } = {}) 
   }
   return { meta, heights: res.heights }
 }
-
-/** Daleký horizont kolem oblasti (hrubé výšky do ~100 km) — bonus, smí selhat. */
-export async function loadOnlineFar(region) {
-  const bbox = bboxAround(region.center.lat, region.center.lon, 210, 210)
-  const gw = 256, gh = 256
-  const { heights } = await heightsFromTiles(bbox, 8, gw, gh)
-  return { meta: { ...bbox, gw, gh }, heights }
-}

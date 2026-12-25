@@ -12,7 +12,7 @@ const DEFAULTS = {
   tiltSens: 1,          // násobič citlivosti náklonu (0.6–1.8)
   controlMode: 'tilt',  // 'tilt' | 'touch'
   camera: 'chase',      // 'chase' | 'cockpit'
-  quality: 'auto',      // 'auto' | 'low' | 'high'
+  quality: 'auto',      // 'auto' | 'low' | 'med' | 'high' | 'ultra'
 }
 
 let cache = null
