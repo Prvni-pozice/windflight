@@ -26,6 +26,9 @@ class GradeEffect extends Effect {
         x = mix(vec3(l), x, sat);
         x = mix(x, x * x * (3.0 - 2.0 * x), con);
         x += warm * vec3(0.028, 0.006, -0.03) * smoothstep(0.25, 0.95, l) + warm * vec3(-0.004, 0.0, 0.006) * (1.0 - smoothstep(0.0, 0.35, l));
+        // rozsah: tmavší stíny, plná bílá s měkkým ramenem
+        x = pow(max(x, 0.0), vec3(1.3)) * 1.2; vec3 x3 = x * x * x; x = x * 1.03 / pow(1.0 + x3 * x3, vec3(1.0 / 6.0));
+        l = dot(x, vec3(0.2126, 0.7152, 0.0722)); x = mix(vec3(l), x, 1.06);
         vec2 d = uv - 0.5; x *= 1.0 - vig * dot(d, d) * 1.6;
         o = vec4(max(x, 0.0), c.a);
       }`, { uniforms: shared })

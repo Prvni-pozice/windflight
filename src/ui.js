@@ -50,9 +50,9 @@ export class UI {
     this.boardType = o.taskType
 
     $('start-sub').textContent = `Větroněm ${this.region.title}`
-    const season = $('season-sel')
-    season.value = o.season
-    season.addEventListener('change', () => o.onSeason(season.value))
+    for (const b of document.querySelectorAll('[data-season]')) b.addEventListener('click', () => o.onSeason(b.dataset.season))
+    $('season-btn').addEventListener('click', () => o.onSeason())
+    this.setSeason(o.season)
     this._attribution()
 
     const on = (id, fn) => $(id).addEventListener('click', fn)
@@ -608,6 +608,12 @@ export class UI {
     el.classList.add('show')
     clearTimeout(this._toastT)
     this._toastT = setTimeout(() => el.classList.remove('show'), ms)
+  }
+
+  /** Vybrané roční období: v menu, v pauze i na tlačítku za letu. */
+  setSeason(v) {
+    for (const b of document.querySelectorAll('[data-season]')) b.classList.toggle('sel', b.dataset.season === v)
+    $('season-btn').textContent = { leto: '☀️', zima: '❄️' }[v] || '🌤'
   }
 
   setViewUi(camMode) {

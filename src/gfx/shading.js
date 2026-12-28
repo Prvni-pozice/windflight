@@ -23,6 +23,7 @@ export const U = {
   uCam: { value: new THREE.Vector3() },
   uMap: { value: new THREE.Vector4(0, 0, 1, 1) }, // střed mapy, 1/šířka, 1/hloubka
   uSnowLine: { value: 99999 }, uSnow: { value: 0 },
+  uCity: { value: null }, uCityM: { value: new THREE.Matrix4() }, uCityOn: { value: 0 }, uCityT: { value: new THREE.Vector2(0, 1) }, // stíny domů, viz cityshadow.js
 }
 
 export const GLSL_LIGHT = /* glsl */`
@@ -49,6 +50,16 @@ float cloudShade(vec3 w) {
     }
   }
   return 1.0;
+}
+uniform mediump sampler2DShadow uCity; uniform highp mat4 uCityM; uniform float uCityOn; uniform vec2 uCityT;
+float cityShade(vec3 w, float nl) { // nl = jak zpříma na plochu slunce svítí
+  if (uCityOn < 0.5 || nl <= 0.0) return 1.0;
+  highp vec3 q = (uCityM * vec4(w + uSunDir * uCityT.y * (0.6 + min(3.0, sqrt(max(0.0, 1.0 - nl * nl)) / nl)), 1.0)).xyz;
+  vec2 e = abs(q.xy - 0.5); float edge = max(e.x, e.y);
+  if (edge > 0.499) return 1.0;
+  vec2 a = vec2(uCityT.x * 0.75, uCityT.x * 0.3);
+  float s = 0.25 * (texture(uCity, vec3(q.xy + a, q.z)) + texture(uCity, vec3(q.xy - a, q.z)) + texture(uCity, vec3(q.xy + vec2(-a.y, a.x), q.z)) + texture(uCity, vec3(q.xy + vec2(a.y, -a.x), q.z)));
+  return mix(s, 1.0, smoothstep(0.42, 0.499, edge));
 }
 float landShade(vec3 p) {
   vec2 uv = (p.xz - uMap.xy) * uMap.zw + 0.5;
@@ -84,7 +95,7 @@ export function lit(mat, o = {}) {
     sh.fragmentShader = 'varying vec3 vWorldP;\n' + GLSL_LIGHT + (o.head || '') + '\n' + sh.fragmentShader
       .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(
         'getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight );
-        float wfSun = cloudShade(vWorldP) * (${land});
+        float wfSun = cloudShade(vWorldP) * (${land}) * cityShade(vWorldP, dot(geometryNormal, directLight.direction));
         directLight.color *= wfSun;
         ${o.back ? `reflectedLight.directDiffuse += directLight.color * diffuseColor.rgb * ${o.back.toFixed(2)} * pow(max(0.0, dot(-geometryViewDir, directLight.direction)), 3.0);` : ''}`))
     // rozptýlené světlo z oblohy je čistě modré; odrazy od okolí ho doopravdy zklidní

@@ -38,6 +38,7 @@ import { buildCard, shareChallenge } from './share.js'
 import { formatTime, formatDelta } from './ui.js'
 
 const TASK_TYPES = ['sprint', 'daily', 'race']
+const SEASON_NEXT = { dnes: 'leto', leto: 'zima', zima: 'dnes' }
 const LEVEL_NAME = { low: 'nízká', med: 'střední', high: 'vysoká', ultra: 'nejvyšší' }
 
 class Game {
@@ -159,7 +160,7 @@ class Game {
     this.camMode = settings.get('camera') === 'cockpit' ? 'cockpit' : 'chase'
     this._applyCamMode()
     this.ui.onViewToggle = () => this._toggleView()
-    addEventListener('keydown', e => { if (e.code === 'KeyC') this._toggleView() })
+    addEventListener('keydown', e => { if (e.code === 'KeyC') this._toggleView(); if (e.code === 'KeyL' && !e.repeat) this._setSeason() })
     this.ui.onInvertToggle = () => {
       const inv = this.controls.toggleInvertY()
       this._syncSettings()
@@ -225,22 +226,30 @@ class Game {
     }
   }
 
-  /** Slunce, počasí a vše, co z nich plyne (termika, mraky, sníh). Znovu při změně ročního období. */
-  _setupDay() {
+  /**
+   * Slunce, počasí a vše, co z nich plyne (termika, mraky, sníh). Znovu při změně ročního období.
+   * @param air false = jen vzhled: za letu se stoupáky ani vítr měnit nesmí
+   */
+  _setupDay(air = true) {
     const region = this.region, name = settings.get('season'), season = SEASONS[name]
-    this.weather = season ? applyUrlOverrides({ ...season.weather }) : this.live
+    const weather = season ? applyUrlOverrides({ ...season.weather }) : this.live
+    if (air) this.weather = weather
     // slunce podle skutečného času v místě oblasti
     this.sun = sunPosition(region.center.lat, region.center.lon, seasonDate(name, region.center.lon))
     this.sunDir = sunDirVector(this.sun)
-    this.cond = deriveConditions(this.weather, this.sun.elevDeg, region.cloud,
-      region.source === 'online' ? this.terrain.meta.hmax : 0)
-    this.gates.maxAlt = this.cond.cloudBase - 250
+    if (air) {
+      this.cond = deriveConditions(weather, this.sun.elevDeg, region.cloud,
+        region.source === 'online' ? this.terrain.meta.hmax : 0)
+      this.gates.maxAlt = this.cond.cloudBase - 250
+    }
+    this._airOf = air ? name : this._airOf // pro které období platí stoupáky
 
     // co patří ke dni, je v jedné skupině, ať se dá vyměnit najednou
-    this.fxDay?.removeFromParent()
-    this.fxDay?.traverse(o => { o.geometry?.dispose(); o.material?.dispose() })
-    const fxScene = this.fxDay = new THREE.Group()
-    this.world.fxScene.add(fxScene)
+    const fresh = old => {
+      old?.removeFromParent(); old?.traverse(o => { o.geometry?.dispose(); o.material?.dispose() })
+      const g = new THREE.Group(); this.world.fxScene.add(g); return g
+    }
+    const fxScene = this.fxDay = fresh(this.fxDay)
 
     // jedno pole termik pro všechny tratě: domovské stoupáky podél každé
     // z nich + uvítací stoupák 750 m před nosem po startu
@@ -251,7 +260,7 @@ class Game {
     if (name === 'leto' && this.event?.id === 'vanoce') this.event = null
     const xmas = this.event?.id === 'vanoce'
     this.snowLineEff = !this.terrain.ortho ? null
-      : xmas || season?.snow ? this.terrain.meta.hmin - 200 : this.weather.snowLine // bílo všude / podle počasí
+      : xmas || season?.snow ? this.terrain.meta.hmin - 200 : weather.snowLine // bílo všude / podle počasí
     this.snowfall = xmas ? new Snowfall(fxScene, this.cond.windVec) : null
     for (const m of [this.gates.matNext, this.gates.beam.material]) m.color.set(xmas ? 0xffd23f : 0x37d67a)
     this.bonfires = null
@@ -262,16 +271,19 @@ class Game {
       for (const p of sites) { p.y = this.terrain.heightAt(p.x, p.z); forced.push(p) }
       this.bonfires = new Bonfires(fxScene, sites)
     }
-    this.lift = new LiftField(fxScene, this.terrain, this.cond, this.sunDir, routes,
-      { thermal: region.thermal, ridge: region.ridge, forced, avoid })
+    if (air) {
+      this.fxAir = fresh(this.fxAir)
+      this.lift = new LiftField(this.fxAir, this.terrain, this.cond, this.sunDir, routes,
+        { thermal: region.thermal, ridge: region.ridge, forced, avoid })
+    }
 
     // nálada dne: ranní inverze, dešťové clony, sněžné vlajky, duha
-    this.atmo = new Atmosphere(fxScene, this.terrain, this.weather, this.cond, this.sun, this.sunDir,
+    this.atmo = new Atmosphere(fxScene, this.terrain, weather, this.cond, this.sun, this.sunDir,
       region.fogTop)
     this.spray = new SnowSpray(fxScene)
     this.world.setDay({
-      sunDir: this.sunDir, elev: this.sun.elevDeg, weather: this.weather, fog: this.atmo.fog,
-      base: this.cond.cloudBase + 200, snowLine: this.snowLineEff,
+      sunDir: this.sunDir, elev: this.sun.elevDeg, weather, fog: this.atmo.fog,
+      base: this.cond.cloudBase + 200, snowLine: this.snowLineEff, soft: !air,
     })
   }
 
@@ -284,10 +296,26 @@ class Game {
     this.ui.setEvent(this.event?.text)
   }
 
-  /** Z menu: 'dnes' = skutečné počasí, 'leto' / 'zima' = pěkný den v tom období. */
-  async _setSeason(v) {
+  /**
+   * 'dnes' = skutečné počasí, 'leto' / 'zima' = pěkný den v tom období; bez
+   * hodnoty další v pořadí. Za letu se vymění jen vzhled krajiny, stoupáky
+   * zůstanou, kde byly — celé období začne platit s dalším startem.
+   */
+  async _setSeason(v = SEASON_NEXT[settings.get('season')] || 'leto') {
+    if (v === settings.get('season')) return
     settings.set('season', v)
+    this.ui.setSeason(v)
     if (!SEASONS[v]) this.live ??= await this.weatherP
+    if (this.state !== 'menu') {
+      this._setupDay(false)
+      this.ui.toast({ leto: '☀️ Léto', zima: '❄️ Zima' }[v] || '🌤 Dnešní počasí', 1400)
+      return
+    }
+    this._newDay()
+  }
+
+  /** Celý den podle zvoleného období, i se stoupáky. */
+  _newDay() {
     this._setupDay()
     this._setTask(this.taskType) // strop bran závisí na základně mraků
     this._showDay()
@@ -316,6 +344,7 @@ class Game {
     this.runMode = runMode === 'free' ? 'free' : 'race'
     this.scoring = this.runMode === 'race'
     this.vario.winch(null, true)
+    if (this._airOf !== settings.get('season')) this._newDay() // období přepnuté za letu
     track('start_' + (this.runMode === 'free' ? 'free' : this.task.type))
     if (once('start')) track('first_start')
     // telefon začíná na nízké; když ji minulý let utáhl s rezervou, zkusit střední
@@ -483,6 +512,7 @@ class Game {
     this.vario.silence()
     this.ghost.hide()
     this.gates.group.visible = true
+    if (this._airOf !== settings.get('season')) this._newDay()
     this._spawn()
     this.ui.showMenu()
   }

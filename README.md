@@ -125,8 +125,20 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
 - **Lesy** (`trees.js`): stojí tam, kde je vidí model povrchu ČÚZK (v Alpách
   LiDAR IGN), ve skutečné výšce; barva a druh ze snímku. Blízko 3D, dál
   obrázky ze čtyř úhlů, nejdál zvednutý terén. Do korun i střech se naráží.
-- **Domy** (`houses.js`): OpenStreetMap, střechy sedlové/valbové, za šera
-  okna. **Stíny**: mraky (`shading.js`), hřebeny a kraje lesů (`sunmask.js`).
+- **Domy** (`houses.js`, tvary `house-build.js`): půdorysy z OpenStreetMap,
+  výška z modelu povrchu. **24 kreseb fasád** (vila, šambrány, brizolit,
+  cihla, roubenka, secese, činžák, panelák, lodžie, sklo, hala, garáž…),
+  3 štíty a 6 krytin se kreslí při startu ve workeru (`facades.js`, žádné
+  obrázky ke stažení). Typ se volí podle výšky, plochy a střechy, barvu,
+  šambrány a doplňky má každý dům vlastní. Zblízka přibudou komíny, vikýře
+  a šachty.
+- **Domy podle snímku** (`roof-photo.js`): po čtvercích 200 m se na střechy
+  natáhne skutečný výřez z letecké fotky. Snímek není přesně kolmý, u vyšších
+  domů je na něm vidět proužek zdi: z něj se vezme barva fasády, a kde vidět
+  není, půjčí si ji dům od sousedů v ulici. Kde je snímek kolmý (menší města),
+  zůstane barva z palety, nic se nehádá.
+- **Stíny**: mraky (`shading.js`), hřebeny a kraje lesů (`sunmask.js`), domy
+  v širokém okolí (`cityshadow.js`; mapa se překreslí jen po kusu cesty).
 - **Větroně** (`glider-model.js`): pět typů z profilů, kormidla se hýbou
   podle řízení, v kabině živé budíky.
 - **Kvalita** (`levels.js`): nízká / střední / vysoká / nejvyšší. Sama se
@@ -169,6 +181,9 @@ Alp, potřebuje běžící `npm run dev` a `PLAYWRIGHT_FROM`, asi minuta na mapu
 Počasí v menu: dnešní, nebo pěkný den v létě či v zimě (`SEASONS` ve
 `weather.js`). Mění i termiku a slunce; drží se denních hodin, ať není tma.
 Přepíná se bez načítání: vše, co ke dni patří, staví `_setupDay` v `main.js`.
+Přepínač je v menu, v pauze i za letu (tlačítko 🌤/☀️/❄️ nahoře, klávesa L).
+**Za letu se mění jen vzhled**: stoupáky, vítr i strop zůstávají, aby čas na
+trati platil; celé období začne platit s dalším startem.
 
 Ladění (URL): `?kvalita=low|med|high|ultra`, `?cas=8:00` (UTC), `?den=6-21`,
 `?mraky=70&cirry=80&dest=2&vitr=9&inverze=0.9&snih=900`, `?akce=ne`,
@@ -192,10 +207,11 @@ připojeného úložiště se nepočítá nic.
 
 ## Ovládání
 - Desktop: šipky (**↓ přitáhnout = stoupat**, ↑ potlačit) NEBO tažení myší
-  (knipl) nebo gamepad, R restart, TAB minimapa, ESC pauza, C kokpit.
+  (knipl) nebo gamepad, R restart, TAB minimapa, ESC pauza, C kokpit, L léto/zima.
 - Mobil: **náklon telefonu** (dvojklep = rekalibrace) nebo **knipl prstem** —
   přepíná se za letu tlačítkem vpravo dole, stejně jako směr výšky (⇅),
   pohled (👁) a pauza (⏸). Dvouprstý tap = minimapa.
+- Léto / zima / dnešní počasí: klávesa **L** nebo tlačítko v horní liště.
 - Směr výšky: výchozí je **přitažení = nos nahoru, stoupám**
   (`invertY = false` v `src/settings.js`), tedy klasika jako knipl.
   Přitažení znamená: telefon/prst k sobě, myš dolů, páčka k sobě, šipka ↓.
@@ -254,7 +270,8 @@ postup pilota, duch a API (`tests/progress.test.mjs`) a svět kolem letu —
 hledání obcí, sněhová čára, přistání do pole, poláry kluzáků
 (`tests/world.test.mjs`) a detail kolem kluzáku — míchání jemného reliéfu
 s hrubou sítí, rozklad budov z dlaždic, převod na Mercator, počítadla
-(`tests/detail.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
+(`tests/detail.test.mjs`), domy: geometrie, kresby a čtení střech a zdí ze
+snímku (`tests/houses.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
 
 `npm run test:fly` — **doletitelnost**: jednoduchý AI pilot letí každou trať
 každé oblasti nad reálným kódem hry (terén + pole termik + fyzika + brány),

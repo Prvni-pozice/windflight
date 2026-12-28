@@ -8,10 +8,13 @@ import { Land } from './land.js'
 import { Ground } from './ground.js'
 import { Trees } from './trees.js'
 import { Houses } from './houses.js'
+import { CityShadow } from './cityshadow.js'
 import { SunMask } from './sunmask.js'
 import { Sky } from './sky.js'
 import { U } from './shading.js'
 import { LEVELS } from './levels.js'
+
+const V = new THREE.Vector3()
 
 export class World {
   /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null */
@@ -41,6 +44,7 @@ export class World {
     const { scene, land, renderer } = this
     this.ground = new Ground(scene, land, renderer)
     this.houses = new Houses(scene, land)
+    this.city = new CityShadow(renderer, scene)
     this.trees = new Trees(scene, land, renderer)
     this.mask = new SunMask(renderer, land, LEVELS[this.level].mask)
     land.onChange = (what, rect, keep) => {
@@ -53,7 +57,7 @@ export class World {
     soft(land.loadCore(), 'přesné výšky'); soft(land.loadFar(far), 'obzor')
   }
 
-  /** @param o { sunDir, elev (skutečná výška slunce), weather, base (základna mraků), fog, snowLine } */
+  /** @param o { sunDir, elev (skutečná výška slunce), weather, base (základna mraků), fog, snowLine, soft: za letu, stíny krajiny dopočítat postupně } */
   setDay(o) {
     const w = o.weather, cc = w.cloudCover, wet = Math.min(1, w.precip / 2)
     this.sky.setWeather({
@@ -65,7 +69,7 @@ export class World {
     this.sky.setOvercast(cc * cc)
     this.houses.uDusk.value = Math.max(0, Math.min(1, (7 - o.elev) / 11))
     U.uSnowLine.value = o.snowLine ?? 99999; U.uSnow.value = o.snowLine == null ? 0 : 0.94
-    this.mask.update(this.sky.sun, true)
+    this.mask.update(this.sky.sun, !o.soft)
   }
 
   setLevel(level) {
@@ -73,7 +77,7 @@ export class World {
     const L = LEVELS[level]
     this.ground.setDetail(L.detail)
     this.trees.setQuality(L.trees, L.near)
-    this.houses.radius = L.houses; this.houses.sharp = L.sharp
+    this.houses.setQuality(L); this.city.setQuality(L.city)
     this.land.setFine(...L.fine)
     this.sky.applyQuality(L)
     if (this.mask.size !== L.mask) { this.mask.dispose(); this.mask = new SunMask(this.renderer, this.land, L.mask); this.mask.update(this.sky.sun, true) }
@@ -124,7 +128,8 @@ export class World {
     this.mask.update(this.sky.sun)
     this.ground.update(this.camera, this.renderer.domElement.height)
     this.trees.update(cam, 2)
-    this.houses.update(cam, cam.y - this.land.ground(cam.x, cam.z))
+    this.houses.update(cam, cam.y - this.land.ground(cam.x, cam.z), dt)
+    this.city.update(cam, this.camera.getWorldDirection(V), this.land.ground(cam.x, cam.z), this.sky.sun, this.houses.stamp, dt)
     this._mapT += dt
     if (this._mapT > 0.4) { this._mapT = 0; this.sky.map.draw(clouds, rain) }
   }

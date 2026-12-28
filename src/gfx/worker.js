@@ -1,13 +1,16 @@
 // worker.js — příprava krajiny mimo hlavní vlákno, ať let necuká.
 //   core    výšky celé mapy po ~16 m        surf    les, voda, druh porostu (blok 512 px)
 //   fine    jemné výšky kolem letadla        houses  domy jedné dlaždice OSM → hotová geometrie
-//   far     výšky a snímek obzoru
+//   far     výšky a snímek obzoru            facades kresby fasád a krytin
+//   roofs   střechy a barvy zdí ze snímku pro čtverec 200 m
 // Zdroje: DMR 5G, DMP a ortofoto © ČÚZK, výšky IGN, OpenStreetMap, Terrarium, Sentinel-2.
 import Lerc from 'lerc'
 import { mercFrame, terrariumHeight, TERRARIUM_URL, IMAGERY, elevationUrl, IGN_DTM_URL } from '../geo.js'
 import { osmTile, OSM_Z } from '../osm-tiles.js'
 import { spline, inflate, un8, unHeights, calm, FAR_STEP } from './codec.js'
 import { buildHouses } from './house-build.js'
+import { readRoofs } from './roof-photo.js'
+import { paintFacades, LAYERS } from './facades.js'
 
 let S = null // nastavení mapy: { meta, src, NS, file }
 let core = null, CN = 0 // výšky celé mapy (kopie pro počítání porostu a domů)
@@ -244,6 +247,33 @@ async function jobHouses({ tx, ty, z, sharp }) {
   return buildHouses(d, { x0, z0, size, sizeZ, ground: coreAt, dsm, n, col, pn, meta: S.meta })
 }
 
+/** Snímek obdélníku { x0, z0, sx, sz } do čtverce n×n, nebo null. Dekódované dlaždice se chvíli drží, sousední čtverce je sdílejí. */
+const shots = new Map()
+async function photoRect(src, Z, { x0, z0, sx, sz }, n) {
+  const f = frame(Z), [pa, qa] = f.toPx(x0, z0), [pb, qb] = f.toPx(x0 + sx, z0 + sz), kx = n / (pb - pa), kz = n / (qb - qa), g = canvas(n, n), jobs = []
+  let ok = 0
+  for (let ty = Math.floor(qa / 256); ty * 256 < qb; ty++) for (let tx = Math.floor(pa / 256); tx * 256 < pb; tx++) {
+    const url = src.url(Z, tx, ty); let p = shots.get(url)
+    if (p) shots.delete(url); else p = image(url).catch(() => null)
+    shots.set(url, p) // naposledy použité na konec
+    jobs.push(p.then(im => { if (im) { g.drawImage(im, (tx * 256 - pa) * kx, (ty * 256 - qa) * kz, 256 * kx, 256 * kz); ok++ } }))
+  }
+  await Promise.all(jobs)
+  while (shots.size > 40) { const [k, p] = shots.entries().next().value; shots.delete(k); p.then(im => im?.close()) }
+  return ok ? g.getImageData(0, 0, n, n).data : null
+}
+
+/** @param o { rect, n, z zoom snímku, list, foot (viz house-build.js), pick: které domy z list } */
+async function jobRoofs({ rect, n, z, list, foot, pick }) {
+  const src = S.src === 'dmr5g' ? IMAGERY.cuzk : S.src === 'alps' ? IMAGERY.ign : null, px = src && await photoRect(src, z, rect, n)
+  if (!px) return [{ tex: null }, []]
+  const houses = Array.from(pick, i => ({ H: list[i + 11], p: Array.from({ length: list[i + 8] }, (_, k) => [foot[list[i + 7] + k * 2], foot[list[i + 7] + k * 2 + 1]]) }))
+  const r = readRoofs(px, n, rect, houses)
+  return [r, [r.tex.buffer]]
+}
+
+async function jobFacades({ px }) { const data = paintFacades(px); return [{ data, layers: LAYERS }, [data.buffer]] }
+
 /**
  * Kde se dá vzlétnout navijákem: nejbližší rovný pruh bez domů, stromů a vody.
  * @returns {{x, z, heading}|null} začátek pruhu a směr, přednostně proti větru
@@ -319,13 +349,13 @@ async function jobFar({ cx, cz, size, n, photo, z }) {
   return [{ heights: out, photo: im }, [out.buffer, im]]
 }
 
-const JOBS = { core: jobCore, fine: jobFine, surf: jobSurf, houses: jobHouses, field: jobField, far: jobFar }
+const JOBS = { core: jobCore, fine: jobFine, surf: jobSurf, houses: jobHouses, field: jobField, far: jobFar, roofs: jobRoofs, facades: jobFacades }
 let coreDone = null
 onmessage = async ({ data }) => {
   if (data.type === 'init') { S = data; return }
   try {
     // z výšek mapy se počítá výška lesa i domů → nejdřív ty (když selžou, počítá se z hrubých)
-    if (data.type !== 'core' && data.type !== 'far') await coreDone
+    if (data.type !== 'core' && data.type !== 'far' && data.type !== 'facades') await coreDone
     const job = JOBS[data.type](data)
     if (data.type === 'core') coreDone = job.catch(() => {})
     const [res, transfer] = await job

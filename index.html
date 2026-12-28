@@ -106,6 +106,9 @@
     }
 
     /* výběr mapy a kluzáku, karty tratí, výzva, pilot */
+    .seg { display: inline-flex; border: 1px solid rgba(255,255,255,0.28); border-radius: 12px; overflow: hidden; background: rgba(10, 24, 40, 0.55); }
+    .overlay .seg button { margin: 0; padding: 10px 14px; border: 0; border-radius: 0; background: none; box-shadow: none; color: #dcebf8; font: inherit; font-size: 0.95rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+    .overlay .seg button.sel { background: rgba(74, 163, 232, 0.42); color: #fff; }
     .row-selects { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-bottom: 14px; }
     .chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-bottom: 12px; max-width: 640px; }
     .overlay .chips button {
@@ -287,10 +290,10 @@
       flex-wrap: nowrap; /* ukazatele NIKDY nepřeskakují na další řádek */
     }
     #hud.visible { display: flex; }
+    /* za letu žádné backdrop-filter: grafika by pod ukazateli rozmazávala každý snímek znovu */
     .pill {
-      background: rgba(8, 20, 32, 0.55); border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(8, 20, 32, 0.62); border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 999px; padding: 7px 13px; font-size: 1rem; font-weight: 600;
-      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
       flex: 0 0 auto; white-space: nowrap;
     }
     .pill small { font-weight: 400; opacity: 0.6; margin-right: 5px; font-size: 0.78rem; }
@@ -303,13 +306,15 @@
     #hud-vario-avg { display: inline-block; min-width: 4.2ch; text-align: right; }
     #hud-stf { display: inline-block; min-width: 3ch; text-align: right; }
     @media (max-width: 900px) {
-      /* mobil: pevná mřížka 4×2 — každý ukazatel má navždy svou buňku
-         (hranice 900 px: řada osmi ukazatelů se do užšího okna nevejde) */
+      /* mobil: pevná mřížka 4×2 — každý ukazatel má navždy svou buňku, tři
+         tlačítka se dělí o poslední dvě (hranice 900 px: řada se do užšího okna nevejde) */
       #hud.visible {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(12, 1fr);
         gap: 4px; padding: 6px;
       }
+      #hud .pill { grid-column: span 3; }
+      #hud button.pill { grid-column: span 2; }
       .pill {
         font-size: 0.8rem; padding: 5px 4px; border-radius: 10px;
         text-align: center; white-space: nowrap; overflow: hidden;
@@ -327,7 +332,6 @@
       width: 34px; height: 130px; border-radius: 999px;
       background: rgba(8, 20, 32, 0.5); border: 1px solid rgba(255, 255, 255, 0.14);
       display: none; align-items: center; justify-content: center;
-      backdrop-filter: blur(4px);
     }
     #hud.visible ~ #vario-gauge, #vario-gauge.visible { display: flex; }
     #vario-zero { position: absolute; left: 4px; right: 4px; top: 50%; height: 1px; background: rgba(255,255,255,0.35); }
@@ -416,7 +420,7 @@
       text-align: center; z-index: 10; pointer-events: none; display: none;
       color: rgba(233, 243, 251, 0.55); font-size: 0.82rem;
     }
-    #mute-btn, #map-btn { pointer-events: auto; cursor: pointer; }
+    #mute-btn, #map-btn, #season-btn { pointer-events: auto; cursor: pointer; }
 
     /* výzva k otočení na šířku — jen mobil v portrétu, dá se odmítnout */
     #rotate-hint, #bar-hint {
@@ -444,7 +448,7 @@
       pointer-events: auto; cursor: pointer; font: inherit;
       background: rgba(8, 20, 32, 0.62); border: 1px solid rgba(255, 255, 255, 0.18);
       color: #dbeaf8; border-radius: 999px; padding: 8px 12px; font-size: 0.78rem;
-      font-weight: 600; backdrop-filter: blur(4px); white-space: nowrap;
+      font-weight: 600; white-space: nowrap;
     }
     #ctrl-btns button:active { transform: scale(0.95); }
 
@@ -496,11 +500,9 @@
     <div class="chips" id="region-chips"></div>
     <div class="row-selects">
       <select id="glider-sel" aria-label="Kluzák"></select>
-      <select id="season-sel" aria-label="Počasí a roční období">
-        <option value="dnes">🌤 Dnešní počasí</option>
-        <option value="leto">☀️ Léto</option>
-        <option value="zima">❄️ Zima</option>
-      </select>
+      <div class="seg" aria-label="Roční období krajiny">
+        <button data-season="dnes">🌤 Dnes</button><button data-season="leto">☀️ Léto</button><button data-season="zima">❄️ Zima</button>
+      </div>
     </div>
     <div class="task-cards" id="task-cards">
       <button class="task-card" data-task="sprint"><span>⚡ Sprint</span><small></small><span class="tc-best"></span></button>
@@ -530,7 +532,7 @@
       🌡 <b>termika</b> — sloupce stoupajícího vzduchu nad osluněnými svahy a poli (hledej víry částic, kroužící ptáky a kumuly nad nimi)<br>
       ⛰ <b>svahové proudění</b> — vítr opřený do svahu zvedá podél návětrných hřebenů<br><br>
       <b>Desktop:</b> ←→ zatáčky, <b>↓ přitáhneš (stoupáš), ↑ potlačíš</b> — jako knipl,
-      stejně jako tažení myší nebo páčka gamepadu · <b>R okamžitý restart</b> · TAB mapa · ESC pauza · C kokpit<br>
+      stejně jako tažení myší nebo páčka gamepadu · <b>R okamžitý restart</b> · TAB mapa · ESC pauza · C kokpit · L léto/zima<br>
       <b>Mobil:</b> náklon telefonu, nebo <b>✋ knipl prstem</b> — přepneš tlačítkem vpravo dole.
       Náklon k sobě = přitažení (stoupáš). Tlačítko <b>⇅</b> (na PC ⚙ Nastavení)
       směr obrátí pro všechno ovládání, dvojklep rekalibruje držení telefonu.<br>
@@ -617,6 +619,7 @@
     <div class="pill"><small>LEŤ</small><span id="hud-stf">95</span></div>
     <button class="pill" id="mute-btn">🔊</button>
     <button class="pill" id="map-btn">🗺</button>
+    <button class="pill" id="season-btn" title="Léto / zima (L)">☀️</button>
   </div>
   <div id="vario-gauge">
     <div id="vario-zero"></div><div class="vt p25"></div><div class="vt m25"></div>
@@ -667,6 +670,13 @@
       <div class="setting-row" id="row-invert">
         <label for="invert-chk">Obrátit výšku: přitažení (↓, tah k sobě) = nos dolů</label>
         <input type="checkbox" id="invert-chk" />
+        <span></span>
+      </div>
+      <div class="setting-row" id="row-season">
+        <label>Krajina</label>
+        <div class="seg" aria-label="Roční období krajiny">
+          <button data-season="dnes">🌤 Dnes</button><button data-season="leto">☀️ Léto</button><button data-season="zima">❄️ Zima</button>
+        </div>
         <span></span>
       </div>
       <div class="setting-row" id="row-quality">
