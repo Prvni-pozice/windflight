@@ -10,6 +10,12 @@ import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 const N = 2048, NF = 1024 // výšky mapy ~16 m, obzor 200 m
 const GRID = 8 // bloků porostu na stranu
 
+const float = (a, w, h = w) => {
+  const t = new THREE.DataTexture(a, w, h, THREE.RedFormat, THREE.FloatType)
+  t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true
+  return t
+}
+
 export class Land {
   /** @param o { crew: viz crew.js, surf: 4096 | 2048, core: přesné výšky, když už jsou | null } */
   constructor(terrain, renderer, o) {
@@ -19,47 +25,68 @@ export class Land {
     // (co, obdélník, nezměněný vnitřek) → stromy a domy se posadí znovu, stíny přepočítají
     this.onChange = () => {}
     this.blocks = new Map(); this.busy = 0
+    this.woods = [] // porost po blocích, jak ho čte procesor (worker.js packSurf); chybějící odhadne _guess
     this.fine = null; this.fineN = 0; this.fineBusy = false; this.fineWait = 0
-    this._woods(); this._textures()
+    this.feeds = [] // výšky, které se po částech nahrávají do grafiky
+    this._textures()
   }
 
   ask(...a) { return this.crew.ask(...a) }
 
-  /** Hrubý začátek: les podle barvy snímku v herní mřížce. */
+  /**
+   * Hrubý začátek mapy porostu: les podle barvy snímku v herní mřížce. Kreslí ho
+   * grafika — na procesoru to u 4096² bylo přes půl vteřiny stání a 67 MB paměti.
+   */
   _woods() {
-    const t = this.game, n = this.NS, s = this.surf = new Uint8Array(n * n * 4), c = t.cover
-    if (!c) return
-    for (let j = 0; j < n; j++) {
-      const fv = Math.min(t.gh - 1.001, t.gridZ((j + 0.5) / n * this.sz)), y = fv | 0, b = fv - y
-      for (let i = 0; i < n; i++) {
-        const fu = Math.min(t.gw - 1.001, (i + 0.5) / n * (t.gw - 1)), x = fu | 0, a = fu - x, q = y * t.gw + x, o = (j * n + i) * 4
-        const w = ((c[q] === 10) * (1 - a) + (c[q + 1] === 10) * a) * (1 - b) + ((c[q + t.gw] === 10) * (1 - a) + (c[q + t.gw + 1] === 10) * a) * b
-        s[o] = w > 0.5 ? 95 : 0; s[o + 1] = 150; s[o + 3] = 255
-      }
-    }
+    const t = this.game, n = this.NS, c = t.cover
+    const rt = new THREE.WebGLRenderTarget(n, n, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: 4 })
+    const src = new THREE.DataTexture(c || new Uint8Array(1), c ? t.gw : 1, c ? t.gh : 1, THREE.RedFormat); src.needsUpdate = true
+    const q = new FullScreenQuad(new THREE.ShaderMaterial({
+      uniforms: { t: { value: src }, g: { value: new THREE.Vector3(t.gw, t.gh, t._bow) }, on: { value: c ? 1 : 0 } }, depthTest: false, depthWrite: false,
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: /* glsl */`uniform sampler2D t; uniform highp vec3 g; uniform float on;
+        float W(ivec2 p) { return abs(texelFetch(t, p, 0).r * 255.0 - 10.0) < 0.5 ? 1.0 : 0.0; }
+        void main() {
+          highp vec2 k = gl_FragCoord.xy / ${n.toFixed(1)}, u = min(g.xy - 1.001, vec2(k.x * (g.x - 1.0), k.y * (g.y - 1.0) + g.z * k.y * (1.0 - k.y))), f = fract(u);
+          ivec2 i = ivec2(u);
+          float w = on > 0.5 ? mix(mix(W(i), W(i + ivec2(1, 0)), f.x), mix(W(i + ivec2(0, 1)), W(i + ivec2(1, 1)), f.x), f.y) : 0.0;
+          gl_FragColor = vec4(w > 0.5 ? 95.0 / 255.0 : 0.0, 150.0 / 255.0, 0.0, 1.0) * on;
+        }`,
+    }))
+    const old = this.r.getRenderTarget()
+    this.r.setRenderTarget(rt); q.render(this.r); this.r.setRenderTarget(old)
+    q.material.dispose(); q.dispose(); src.dispose()
+    rt.texture.generateMipmaps = false // bloky si zmenšeniny nosí s sebou
+    this.surfTex = rt.texture
+  }
+
+  /** Totéž pro procesor: buňka (i, j) bloku, který ještě nedorazil. */
+  _guess(i, j) {
+    const t = this.game, c = t.cover, n = this.NS
+    if (!c) return 0
+    const u = Math.min(t.gw - 1.001, (i + 0.5) / n * (t.gw - 1)), v = Math.min(t.gh - 1.001, t.gridZ((j + 0.5) / n * this.sz)), x = u | 0, y = v | 0, a = u - x, b = v - y, q = y * t.gw + x
+    const w = ((c[q] === 10) * (1 - a) + (c[q + 1] === 10) * a) * (1 - b) + ((c[q + t.gw] === 10) * (1 - a) + (c[q + t.gw + 1] === 10) * a) * b
+    return (w > 0.5 ? 95 : 0) | 75 << 8
   }
 
   _textures() {
-    const float = (a, n) => {
-      const t = new THREE.DataTexture(a, n, n, THREE.RedFormat, THREE.FloatType)
-      t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true
-      return t
-    }
     this.coreTex = float(this.core, N)
     this.far = new Float32Array(NF * NF).fill(this.game.meta.hmin); this.farTex = float(this.far, NF)
-    const t = this.surfTex = new THREE.DataTexture(this.surf, this.NS, this.NS, THREE.RGBAFormat)
-    t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter
-    t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true
+    this._woods()
     // základní snímek celé mapy (plátno z online-terrain.js) a snímek obzoru
-    const photo = im => { const p = new THREE.Texture(im); p.colorSpace = THREE.SRGBColorSpace; p.flipY = false; p.anisotropy = 8; p.needsUpdate = true; return p }
-    this._photo = photo
+    // po nahrání do grafiky se obrázek uvolní, v paměti stránky měl 17–29 MB
+    const photo = this._photo = im => {
+      const p = new THREE.Texture(im); p.colorSpace = THREE.SRGBColorSpace; p.flipY = false; p.anisotropy = 8; p.needsUpdate = true
+      p.onUpdate = () => { p.onUpdate = null; if (im.close) im.close(); else if (im !== gray) im.width = im.height = 0 }
+      return p
+    }
     const gray = document.createElement('canvas'); gray.width = gray.height = 4
     const g = gray.getContext('2d'); g.fillStyle = '#4a5a3c'; g.fillRect(0, 0, 4, 4)
     this.basePhoto = photo(this.game.ortho || gray); this.farPhoto = photo(gray)
-    const cv = document.createElement('canvas'); cv.width = cv.height = 2048
+    const P = this.P = this.NS / 2, cv = document.createElement('canvas'); cv.width = cv.height = P
     const q = cv.getContext('2d', { willReadFrequently: true })
-    q.drawImage(this.game.ortho || gray, 0, 0, 2048, 2048)
-    this.photo = q.getImageData(0, 0, 2048, 2048).data // barvy pro stromy (16 m na bod stačí)
+    q.drawImage(this.game.ortho || gray, 0, 0, P, P)
+    this.photo = q.getImageData(0, 0, P, P).data // barvy pro stromy (16 m na bod, na nízké 32 m)
     const m = this.frame
     // sdílí je terén, stíny krajiny i další materiály
     this.U = {
@@ -102,8 +129,9 @@ export class Land {
     if (this.exact) return
     const copy = this.core.slice()
     const { heights } = await this.ask('core', { base: copy, n: N }, [copy.buffer])
-    this.core.set(heights); this.coreTex.needsUpdate = true
-    this._slope('uCoreG', this.coreTex, N, this.sx / N, this.sz / N)
+    const tex = await this._feed(heights, N)
+    this.core = heights; this.coreTex.dispose(); this.coreTex = this.U.uCoreH.value = tex
+    this._slope('uCoreG', tex, N, this.sx / N, this.sz / N)
     this.fineWait = 0
     this.onChange('height', null)
   }
@@ -111,14 +139,31 @@ export class Land {
   /** @param far slib z askFar() */
   async loadFar(far) {
     const { heights, photo } = await far
-    this.far.set(heights); this.farTex.needsUpdate = true
+    await this._feed(heights, NF, this.farTex); this.far = this.farTex.image.data = heights
     this._slope('uFarG', this.farTex, NF, FAR / NF, FAR / NF)
     this.farPhoto = this.U.uFarPhoto.value = this._photo(photo)
     this.onChange('far', null)
   }
 
+  /**
+   * Výšky do grafiky po částech, nejvýš 1 MB za snímek: 4–16 MB naráz bylo vidět
+   * jako zadrhnutí. @returns slib textury, až je v ní všechno
+   */
+  _feed(data, n, tex) {
+    if (!tex) { tex = float(null, n); tex.source.dataReady = false; this.r.initTexture(tex) } // zatím jen místo v paměti
+    return new Promise(ok => this.feeds.push({ data, n, tex, row: 0, ok }))
+  }
+
+  _pour() {
+    const f = this.feeds[0]; if (!f) return
+    const k = Math.min(f.n - f.row, 262144 / f.n | 0)
+    this.r.copyTextureToTexture(float(f.data.subarray(f.row * f.n, (f.row + k) * f.n), f.n, k), f.tex, null, new THREE.Vector2(0, f.row))
+    if ((f.row += k) === f.n) { this.feeds.shift(); f.ok(f.tex) }
+  }
+
   /** Průběžně: porost po blocích kolem letadla a jemné výšky pod ním. */
   update(x, z, reach) {
+    this._pour()
     if (this.busy < (this.crew.file ? 6 : 2)) { // zapečený blok je jen malý soubor
       let best = -1, bd = reach
       for (let i = 0; i < GRID * GRID; i++) {
@@ -130,7 +175,8 @@ export class Land {
       if (best >= 0) this._block(best)
     }
     if (this.fineN && !this.fineBusy && performance.now() > this.fineWait) {
-      const f = this.fine, size = this.fineN * this.fineStep, lim = size * 0.18
+      let f = this.fine; if (f && (f.n !== this.fineN || f.step !== this.fineStep)) f = null // jiný stupeň kvality
+      const size = this.fineN * this.fineStep, lim = size * 0.18
       const cx = Math.max(size / 2, Math.min(this.sx - size / 2, x)), cz = Math.max(size / 2, Math.min(this.sz - size / 2, z))
       if (!f || Math.abs(cx - f.x0 - size / 2) > lim || Math.abs(cz - f.z0 - size / 2) > lim) this._fine(cx - size / 2, cz - size / 2)
     }
@@ -140,11 +186,10 @@ export class Land {
     const n = this.NB, bx = i % GRID, by = i / GRID | 0
     this.blocks.set(i, 1); this.busy++
     try {
-      const { data } = await this.ask('surf', { bx, by, n })
-      for (let y = 0; y < n; y++) this.surf.set(data.subarray(y * n * 4, y * n * 4 + n * 4), ((by * n + y) * this.NS + bx * n) * 4)
-      this.blocks.set(i, 2)
-      const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat); t.needsUpdate = true
-      this.r.copyTextureToTexture(t, this.surfTex, null, new THREE.Vector2(bx * n, by * n)); t.dispose()
+      const { data, mips, cells } = await this.ask('surf', { bx, by, n })
+      this.woods[i] = cells; this.blocks.set(i, 2)
+      // i se zmenšeninami: přepočítat je v celé textuře po každém bloku byl největší zásek za letu
+      ;[data, ...mips].forEach((a, k) => this.r.copyTextureToTexture(new THREE.DataTexture(a, n >> k, n >> k), this.surfTex, null, new THREE.Vector2(bx * n >> k, by * n >> k), 0, k))
       const w = this.sx / GRID, h = this.sz / GRID
       this.onChange('surf', [bx * w, by * h, (bx + 1) * w, (by + 1) * h])
     } catch (e) {
@@ -153,12 +198,8 @@ export class Land {
     } finally { this.busy-- }
   }
 
-  /** @param n bodů na stranu (0 = vypnuto), step = krok v metrech */
-  setFine(n, step) {
-    if (n === this.fineN && step === this.fineStep) return
-    this.fineN = n; this.fineStep = step; this.fine = null; this.U.uFineR.value.w = 0; this.fineTex?.dispose(); this.fineTex = null
-    if (!n) this.onChange('height', null)
-  }
+  /** Dosavadní výřez platí, než dorazí nový: při změně kvality krajina neposkočí. @param n bodů na stranu, step = krok v metrech */
+  setFine(n, step) { this.fineN = n; this.fineStep = step }
 
   async _fine(x0, z0) {
     const n = this.fineN, step = this.fineStep, snap = v => Math.round(v / step) * step
@@ -166,18 +207,13 @@ export class Land {
     try {
       const { heights } = await this.ask('fine', { x0, z0, step, n })
       if (n !== this.fineN || step !== this.fineStep) return
-      const old = this.fine
-      this.fine = { x0, z0, h: heights }
-      if (!this.fineTex) {
-        this.fineTex = new THREE.DataTexture(heights, n, n, THREE.RedFormat, THREE.FloatType)
-        this.fineTex.minFilter = this.fineTex.magFilter = THREE.NearestFilter; this.U.uFineH.value = this.fineTex
-      } else this.fineTex.image.data = heights
-      this.fineTex.needsUpdate = true
-      this._slope('uFineG', this.fineTex, n, step, step)
+      const old = this.fine, tex = await this._feed(heights, n)
+      this.fine = { x0, z0, n, step, h: heights, tex }; this.U.uFineH.value = tex; old?.tex.dispose()
+      this._slope('uFineG', tex, n, step, step)
       this.U.uFineR.value.set(x0, z0, 1 / step, n)
-      const S = n * step, a = old || this.fine, e = S * 0.085 // u kraje výřezu se jemné výšky prolínají s hrubými
-      this.onChange('height', [Math.min(x0, a.x0), Math.min(z0, a.z0), Math.max(x0, a.x0) + S, Math.max(z0, a.z0) + S],
-        old && [Math.max(x0, a.x0) + e, Math.max(z0, a.z0) + e, Math.min(x0, a.x0) + S - e, Math.min(z0, a.z0) + S - e])
+      const S = n * step, a = old || this.fine, A = a.n * a.step, e = S * 0.085 // u kraje výřezu se jemné výšky prolínají s hrubými
+      this.onChange('height', [Math.min(x0, a.x0), Math.min(z0, a.z0), Math.max(x0 + S, a.x0 + A), Math.max(z0 + S, a.z0 + A)],
+        A === S && old && [Math.max(x0, a.x0) + e, Math.max(z0, a.z0) + e, Math.min(x0, a.x0) + S - e, Math.min(z0, a.z0) + S - e])
     } catch (e) { console.warn('jemný reliéf nenačten:', e.message); this.fineWait = performance.now() + 30000 } finally { this.fineBusy = false }
   }
 
@@ -186,7 +222,7 @@ export class Land {
     const f = this.fine
     let w = 0, a = 0
     if (f) {
-      const n = this.fineN, u = (x - f.x0) / this.fineStep, v = (z - f.z0) / this.fineStep, e = Math.min(u, v, n - 1 - u, n - 1 - v) / n
+      const n = f.n, u = (x - f.x0) / f.step, v = (z - f.z0) / f.step, e = Math.min(u, v, n - 1 - u, n - 1 - v) / n
       w = smooth(0.01, 0.08, e)
       if (w > 0) { a = spline(f.h, n, u, v); if (w >= 1) return a }
     }
@@ -200,17 +236,20 @@ export class Land {
   /** Souřadnice y povrchu ve světě (za okrajem mapy klesá se zakřivením Země). */
   ground(x, z) { return this.height(x, z) - this.frame.curve(x, z) }
 
+  /** Porost v bodě jedním číslem: výška × 5, druh << 8 (0–127), voda << 15. */
   _cell(x, z) {
-    const n = this.NS, i = Math.floor(x / this.sx * n), j = Math.floor(z / this.sz * n)
-    return i < 0 || j < 0 || i >= n || j >= n ? -1 : (j * n + i) * 4
+    const n = this.NS, B = this.NB, i = Math.floor(x / this.sx * n), j = Math.floor(z / this.sz * n)
+    if (i < 0 || j < 0 || i >= n || j >= n) return 0
+    const b = this.woods[(j / B | 0) * GRID + (i / B | 0)]
+    return b ? b[j % B * B + i % B] : this._guess(i, j)
   }
   /** Výška porostu v metrech, podíl jehličnanů 0–1, voda ano/ne. */
-  trees(x, z) { const c = this._cell(x, z); return c < 0 ? 0 : this.surf[c] / 5 }
-  conifer(x, z) { const c = this._cell(x, z); return c < 0 ? 0 : this.surf[c + 1] / 255 }
-  isWater(x, z) { const c = this._cell(x, z); return c >= 0 && this.surf[c + 2] > 127 }
+  trees(x, z) { return (this._cell(x, z) & 255) / 5 }
+  conifer(x, z) { return (this._cell(x, z) >> 8 & 127) / 127 }
+  isWater(x, z) { return this._cell(x, z) > 32767 }
   /** Barva snímku (sRGB 0–255). */
   tint(x, z, out) {
-    const i = Math.max(0, Math.min(2047, Math.floor(x / this.sx * 2048))), j = Math.max(0, Math.min(2047, Math.floor(z / this.sz * 2048))), q = (j * 2048 + i) * 4
+    const P = this.P, i = Math.max(0, Math.min(P - 1, Math.floor(x / this.sx * P))), j = Math.max(0, Math.min(P - 1, Math.floor(z / this.sz * P))), q = (j * P + i) * 4
     out[0] = this.photo[q]; out[1] = this.photo[q + 1]; out[2] = this.photo[q + 2]
     return out
   }

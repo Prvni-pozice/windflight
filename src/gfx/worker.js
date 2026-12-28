@@ -6,11 +6,11 @@
 import Lerc from 'lerc'
 import { mercFrame, terrariumHeight, TERRARIUM_URL, IMAGERY, elevationUrl, IGN_DTM_URL } from '../geo.js'
 import { osmTile, OSM_Z } from '../osm-tiles.js'
-import { spline, inflate, un8, unHeights, calm, FAR_STEP } from './codec.js'
+import { spline, inflate, un8, un16, unHeights, calm, FAR_STEP } from './codec.js'
 import { buildHouses } from './house-build.js'
 
 let S = null // nastavení mapy: { meta, src, NS, file }
-let core = null, CN = 0 // výšky celé mapy (kopie pro počítání porostu a domů)
+let core = null, CN = 0 // výšky celé mapy v decimetrech (pro počítání porostu a domů; polovina paměti proti metrům)
 
 // ── stahování: nejvýš pár souběžných dotazů ──────────────────────────
 let running = 0
@@ -78,24 +78,29 @@ function blend(a, base, n) {
   return a
 }
 
-const coreAt = (x, z) => spline(core, CN, x / S.meta.widthM * CN - 0.5, z / S.meta.heightM * CN - 0.5)
+const coreAt = (x, z) => spline(core, CN, x / S.meta.widthM * CN - 0.5, z / S.meta.heightM * CN - 0.5) / 10
 
 /** Bez `base` (hrubých výšek) jen zapečené, jinak chyba. */
 async function jobCore({ base, n }) {
   CN = n
-  const z = base ? null : await baked(async f => unHeights(await inflate(f + '-height.bin'), n))
+  const z = base ? null : await baked(async f => un16(await inflate(f + '-height.bin'), n))
   if (!z && !base) throw new Error('výšky nejsou zapečené')
-  core = z || base
-  if (!z && S.src === 'dmr5g') {
+  if (z) {
+    const out = new Float32Array(n * n); for (let i = 0; i < out.length; i++) out[i] = z[i] / 10
+    core = z; return [{ heights: out }, [out.buffer]]
+  }
+  let out = base
+  if (S.src === 'dmr5g') {
     const T = 1024, k = n / T, sx = S.meta.widthM / n, sz = S.meta.heightM / n, all = new Float32Array(n * n).fill(NaN), jobs = []
     for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) jobs.push(raster('dmr5g', (i * T + 0.5) * sx, (j * T + 0.5) * sz, sx, sz, T, 0.3).then(a => { for (let y = 0; y < T; y++) all.set(a.subarray(y * T, y * T + T), (j * T + y) * n + i * T) }))
     const done = await Promise.allSettled(jobs)
-    if (done.every(d => d.status === 'rejected')) throw done[0].reason
-    core = blend(all, base, n)
+    if (done.every(d => d.status === 'rejected')) { keep(base); throw done[0].reason }
+    out = blend(all, base, n)
   }
-  const out = core.slice()
+  keep(out)
   return [{ heights: out }, [out.buffer]]
 }
+const keep = a => { core = new Uint16Array(a.length); for (let i = 0; i < a.length; i++) core[i] = Math.max(0, a[i] * 10 + 0.5) }
 
 /** Jemný výřez kolem letadla: n×n bodů po `step` metrech od (x0, z0). */
 async function jobFine({ x0, z0, step, n }) {
@@ -145,7 +150,7 @@ async function bakedSurf(url, n) {
 async function jobSurf({ bx, by, n, strict }) { // blok n×n z mřížky NS×NS; strict = výpadek služby je chyba
   // české mapy nemají zapečený okrajový pruh
   const z = S.src === 'alps' || (bx % 7 && by % 7) ? await baked(f => bakedSurf(`${f}-surf/${by * 8 + bx}.bin`, n)) : null
-  if (z) return [{ data: z }, [z.buffer]]
+  if (z) return packSurf(z, n)
   const W = S.meta.widthM / S.NS, H = S.meta.heightM / S.NS, x0 = bx * n * W, z0 = by * n * H
   const f = frame(OSM_Z), [pa, qa] = f.toPx(x0, z0), [pb, qb] = f.toPx(x0 + n * W, z0 + n * H)
   const tx0 = Math.floor(pa / 256), tx1 = Math.floor((pb - 1e-6) / 256), ty0 = Math.floor(qa / 256), ty1 = Math.floor((qb - 1e-6) / 256)
@@ -206,7 +211,19 @@ async function jobSurf({ bx, by, n, strict }) { // blok n×n z mřížky NS×NS;
       out[k * 4] = Math.min(255, Math.round(c * 5)); out[k * 4 + 1] = Math.round(Math.min(1, con) * 255); out[k * 4 + 2] = m[k * 4 + 2]; out[k * 4 + 3] = 255
     }
   }
-  return [{ data: out }, [out.buffer]]
+  return packSurf(out, n)
+}
+
+/** Blok porostu, jak ho chce grafika (RGBA + zmenšeniny) i procesor (výška, druh << 8, voda << 15). */
+function packSurf(data, n) {
+  const cells = new Uint16Array(n * n), mips = []
+  for (let i = 0, q = 0; q < data.length; i++, q += 4) cells[i] = data[q] | data[q + 1] >> 1 << 8 | data[q + 2] >> 7 << 15
+  for (let a = data, w = n, m = n >> 1; m; w = m, m >>= 1) {
+    const d = new Uint8Array(m * m * 4)
+    for (let y = 0, o = 0; y < m; y++) for (let x = 0; x < m; x++) for (let c = 0, q = (y * 2 * w + x * 2) * 4; c < 4; c++, q++, o++) d[o] = (a[q] + a[q + 4] + a[q + w * 4] + a[q + w * 4 + 4] + 2) >> 2
+    mips.push(d); a = d
+  }
+  return [{ data, mips, cells }, [data, cells, ...mips].map(a => a.buffer)]
 }
 
 /** Ortofoto přes blok n×n (kvůli druhu stromů); když není, null. */
