@@ -30,7 +30,11 @@ export function un16(d, w, h = w) {
   return q
 }
 /** Výšky v krocích po 1/k m: mapa 1/10 m, obzor stačí po půl metru. */
-export const unHeights = (d, n, k = 10) => Float32Array.from(un16(d, n), v => v / k)
+export function unHeights(d, n, k = 10) {
+  const q = un16(d, n), a = new Float32Array(q.length)
+  for (let i = 0; i < a.length; i++) a[i] = q[i] / k // Float32Array.from s funkcí je desetkrát pomalejší
+  return a
+}
 export const FAR_STEP = 2
 
 export function pack8(a, w, h = w) {

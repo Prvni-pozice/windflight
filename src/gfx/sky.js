@@ -207,22 +207,6 @@ export class Sky {
     this.light.transmittanceTexture = atm.transmittanceTexture
     this.map = new WeatherMap(this.renderer, this.frame, weather)
     this._compose(atm, tex)
-    this._warm()
-  }
-
-  /**
-   * Zadat překlad shaderů oblohy hned. Běží v grafickém procesu souběžně, zatímco se staví
-   * krajina; jinak by na každý zvlášť čekal první snímek (a na záři ten, kdy slunce poprvé
-   * vyjde do záběru). Skladba se projde naprázdno, jen místo kreslení se překládá.
-   */
-  _warm() {
-    const r = this.renderer, draw = r.render
-    r.render = (scene, cam) => {
-      scene.traverse(o => { if (o.material?.isRawShaderMaterial) o.material.onBeforeRender(r) }) // mraky si tu dozapínají volby
-      r.compile(scene, cam)
-    }
-    this.flare.intensity = 1
-    try { this.composer.render(0, p => p instanceof EffectPass) } finally { r.render = draw; this.shade.reset() }
   }
 
   _compose(atm, t) {
@@ -372,9 +356,10 @@ export class Sky {
       U.uCloudMap.value = s.map; U.uCloudN.value = Math.min(4, s.cascadeCount); U.uCloudTop.value = s.topHeight
       for (let i = 0; i < U.uCloudN.value; i++) U.uCloudMat.value[i].copy(s.matrices[i])
     }
-    // záře vzniká jen ze slunečního kotouče (práh 6): bez něj v záběru se dvacet zmenšenin nepočítá
+    // záře vzniká jen ze slunečního kotouče (práh 6): bez něj v záběru se dvacet zmenšenin nepočítá;
+    // snímek nanečisto (World.compile) ji potřebuje vždycky, jinak by se překládala až s prvním sluncem v záběru
     const cam = this.camera, t = Math.tan(cam.fov * RAD / 2) * Math.hypot(1, cam.aspect)
-    this.flare.intensity = cam.getWorldDirection(this.look).dot(this.sun) > Math.cos(Math.atan(t) + 0.03) ? 0.0022 : 0
+    this.flare.intensity = this.dry || cam.getWorldDirection(this.look).dot(this.sun) > Math.cos(Math.atan(t) + 0.03) ? 0.0022 : 0
     this.renderer.toneMappingExposure = this.exposure
     this.composer.render(dt)
   }

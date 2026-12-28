@@ -22,6 +22,14 @@ export function formatDelta(ms) {
 }
 
 const $ = id => document.getElementById(id)
+/** Text zapsat, jen když se změnil: i stejný znamená pro prohlížeč nové rozvržení stránky. */
+const put = (el, text) => { if (el._text !== text) el.textContent = el._text = text }
+/** Značka v krajině: posun místo left/top, ať se kvůli ní každý snímek nerozvrhuje stránka. null = schovat. */
+export function place(el, x, y, show = 'flex') {
+  const on = x === null ? 'none' : show
+  if (el._on !== on) { el.style.display = el._on = on; el.style.left = el.style.top = 0; el.style.willChange = 'transform' }
+  if (x !== null) el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, ${show === 'flex' ? -50 : -100}%)`
+}
 const TASK_ORDER = ['sprint', 'daily', 'race']
 // obrys mapy Česka v deníku (zeměpisné meze)
 const CZ_BOX = { lon0: 12.05, lon1: 18.9, lat0: 48.5, lat1: 51.1 }
@@ -39,7 +47,7 @@ export class UI {
     this.boardOverlay = $('board-overlay')
     this.pauseOverlay = $('pause-overlay')
     this.hud = $('hud')
-    this.gateMarker = $('gate-marker')
+    this.gateMarker = $('gate-marker'); this.thermalMarker = $('thermal-marker')
     this.nameInput = $('player-name')
     this.saveStatus = $('save-status')
     this.saveScoreBox = $('save-score')
@@ -676,8 +684,8 @@ export class UI {
     this.setTerrainWarn(0)
     this.pauseOverlay.classList.add('hidden')
     this.setCountdown(0)
-    this.gateMarker.style.display = 'none'
-    $('thermal-marker').style.display = 'none'
+    place(this.gateMarker, null)
+    place(this.thermalMarker, null)
   }
 
   /** Statistika letu na výsledkovce — z čeho se dá poučit i chlubit. */
@@ -781,10 +789,10 @@ export class UI {
     el.classList.add('show')
   }
 
-  setFree(text) { $('free-badge').textContent = text }
+  setFree(text) { put($('free-badge'), text) }
 
   /** „Letíš nad: Louny“ — jméno obce pod křídlem (prázdné = nic). */
-  setOver(name) { $('over-place').textContent = name ? `📍 ${name}` : '' }
+  setOver(name) { put($('over-place'), name ? `📍 ${name}` : '') }
 
   setWeather(text) {
     $('weather-line').textContent = this.weatherLabel = text
@@ -809,13 +817,11 @@ export class UI {
     }
     for (let i = 0; i < box.children.length; i++) {
       const el = box.children[i], m = list[i]
-      if (!m) { el.style.display = 'none'; continue }
-      el.style.display = 'block'
-      el.style.left = m.sx + 'px'
-      el.style.top = m.sy + 'px'
-      const txt = `${hasStamp(m.id) ? '✓' : MARK_ICON[m.type]} ${m.name}${m.type === 'V' && m.ele ? ' ' + m.ele + ' m' : ''}`
-      if (el.textContent !== txt) el.textContent = txt
-      el.classList.toggle('got', hasStamp(m.id))
+      if (!m) { place(el, null); continue }
+      place(el, m.sx, m.sy, 'block')
+      const got = hasStamp(m.id)
+      put(el, `${got ? '✓' : MARK_ICON[m.type]} ${m.name}${m.type === 'V' && m.ele ? ' ' + m.ele + ' m' : ''}`)
+      el.classList.toggle('got', got)
     }
   }
 
@@ -881,40 +887,49 @@ export class UI {
     }
   }
 
+  /** Desetkrát za vteřinu stačí: čísla měněná každý snímek nejdou přečíst a stojí nové rozvržení stránky. */
+  _hudDue(ms) {
+    if (Math.abs(ms - (this._hudMs ?? -1e9)) < 95) return false
+    this._hudMs = ms; return true
+  }
+
   setGateInfo(num, total, name, distM, glide) {
-    $('gate-text').textContent =
-      `⭘ ${num}/${total} ${name} · ${distM > 1500 ? (distM / 1000).toFixed(1) + ' km' : Math.round(distM) + ' m'}`
+    put($('gate-text'),
+      `⭘ ${num}/${total} ${name} · ${distM > 1500 ? (distM / 1000).toFixed(1) + ' km' : Math.round(distM) + ' m'}`)
     const el = $('gate-glide')
-    if (!glide) { el.textContent = ''; return }
+    if (!glide) { put(el, ''); return }
     const m = Math.round(glide.margin)
     // ▲ = tolik metrů přiletím nad bránu, ▼ = tolik mi chybí
-    el.textContent = `${glide.ridge ? '⛰' : ''}${m >= 0 ? '▲ +' : '▼ '}${m} m`
+    put(el, `${glide.ridge ? '⛰' : ''}${m >= 0 ? '▲ +' : '▼ '}${m} m`)
     el.className = m > 150 ? 'ok' : (m >= 0 ? 'tight' : 'short')
   }
 
   setVarioAvg(v) {
-    $('hud-vario-avg').textContent = (v > 0 ? '+' : '') + v.toFixed(1)
+    put($('hud-vario-avg'), (v > 0 ? '+' : '') + v.toFixed(1))
   }
 
+  /** @returns true, když se tentokrát přepsala i čísla (viz _hudDue) */
   updateHud({ ms, speedKmh, altM, aglM, vario, stalled, slow, headingDeg, windDirDeg, stfKmh, climbKmh, vMaxKmh }) {
-    $('hud-time').textContent = formatTime(ms)
-    $('hud-speed').textContent = Math.round(speedKmh)
-    $('hud-alt').textContent = Math.round(altM)
-    $('hud-agl').textContent = Math.round(aglM)
-    const v = $('hud-vario')
-    v.textContent = (vario > 0 ? '+' : '') + vario.toFixed(1)
-    v.className = vario > 0.2 ? 'up' : vario < -2 ? 'down' : ''
     const needle = $('vario-needle')
     needle.style.transform = `translateY(${-Math.max(-5, Math.min(5, vario)) * 9}px)`
-    needle.style.background = vario > 0.2 ? '#7dffb0' : (vario < -2 ? '#ff9c8f' : '#dfe9f2')
     $('stall-warn').classList.toggle('show', stalled || slow)
+    if (!this._hudDue(ms)) return false
+    put($('hud-time'), formatTime(ms))
+    put($('hud-speed'), String(Math.round(speedKmh)))
+    put($('hud-alt'), String(Math.round(altM)))
+    put($('hud-agl'), String(Math.round(aglM)))
+    const v = $('hud-vario')
+    put(v, (vario > 0 ? '+' : '') + vario.toFixed(1))
+    v.className = vario > 0.2 ? 'up' : vario < -2 ? 'down' : ''
+    needle.style.background = vario > 0.2 ? '#7dffb0' : (vario < -2 ? '#ff9c8f' : '#dfe9f2')
     $('hud-agl').classList.toggle('low', aglM < 150)
     // šipka: KAM vítr fouká, v souřadnicích obrazovky (nahoře = můj kurz)
     const rel = (windDirDeg + 180) - headingDeg
-    $('wind-arrow').style.transform = `rotate(${rel}deg)`
+    $('wind-arrow').style.transform = `rotate(${rel.toFixed(1)}deg)`
     // speed-to-fly: ve stoupání zpomal k minimálnímu opadání, v klesáku utíkej
     const stf = vario > 0.4 ? Math.round(climbKmh / 5) * 5 : Math.round(Math.min(vMaxKmh - 30, stfKmh) / 5) * 5
-    $('hud-stf').textContent = stf
+    put($('hud-stf'), String(stf))
+    return true
   }
 
   async _submit() {

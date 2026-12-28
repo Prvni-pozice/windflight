@@ -17,11 +17,12 @@ import { LEVELS } from './levels.js'
 const V = new THREE.Vector3()
 
 export class World {
-  /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null */
-  constructor(terrain, level, crew, core) {
+  /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null; canvas = plátno ze zkoušky grafiky (probe.js) */
+  constructor(terrain, level, crew, core, canvas) {
     this.terrain = terrain; this.level = level; this.scale = 1; this.onHeight = () => {}
+    this.onLoad = () => {}; this.frames = 0 // jak dlouho trval snímek i s grafikou, viz _time
     const L = LEVELS[level]
-    const r = this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false, stencil: false })
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance', antialias: false, stencil: false })
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap
     r.info.autoReset = false
     r.domElement.id = 'view'; document.body.prepend(r.domElement)
@@ -40,15 +41,18 @@ export class World {
    */
   async load({ sky, far }) {
     const soft = (p, what) => p.catch(e => console.warn(`${what} nenačteno:`, e.message))
-    this.sky.build(await sky)
+    const files = await sky
+    // velké tabulky světla a tvary mraků (27 MB) po nahrání do grafiky procesor nepotřebuje
+    for (const t of [...Object.values(files.atm), files.shape]) if (t.isData3DTexture) t.onUpdate = () => { t.image.data = null; t.onUpdate = null }
+    this.sky.build(files)
     const { scene, land, renderer } = this
     this.ground = new Ground(scene, land, renderer)
     this.houses = new Houses(scene, land)
     this.city = new CityShadow(renderer, scene)
     this.trees = new Trees(scene, land, renderer)
-    this.mask = new SunMask(renderer, land, LEVELS[this.level].mask)
+    this.mask = new SunMask(renderer, land, 512)
     land.onChange = (what, rect, keep) => {
-      this.mask.refresh(rect)
+      this.mask.refresh(rect); this.nextMask?.refresh(rect)
       if (what !== 'surf') this.ground.heightsChanged(rect, keep)
       if (what === 'far') return
       this.trees.changed(rect, keep)
@@ -70,7 +74,26 @@ export class World {
     this.houses.uDusk.value = Math.max(0, Math.min(1, (7 - o.elev) / 11))
     U.uSnowLine.value = o.snowLine ?? 99999; U.uSnow.value = o.snowLine == null ? 0 : 0.94
     if (o.snowLine != null && o.snowLine < this.terrain.meta.hmin) this.sky.grade.get('warm').value *= 0.3 // bílo všude: teplý nádech by ze sněhu udělal písek
-    this.mask.update(this.sky.sun, !o.soft)
+    if (!o.soft) this._maskFrom(this.sky.sun)
+  }
+
+  /**
+   * Nové stíny krajiny: hned jen hrubé, plné rozlišení se dopočítá po čtvercích za běhu.
+   * Celá mapa naráz jsou miliardy čtení a slabší grafika u nich stála i vteřiny.
+   */
+  _maskFrom(sun, coarse = true) {
+    this.nextMask?.dispose(); this.nextMask = null
+    if (coarse) { if (this.mask.size > 512) { this.mask.dispose(); this.mask = new SunMask(this.renderer, this.land, 512) } this.mask.update(sun, true) }
+    const size = LEVELS[this.level].mask; if (this.mask.size === size) return
+    const shown = U.uSunMask.value
+    this.nextMask = new SunMask(this.renderer, this.land, size); U.uSunMask.value = shown // než bude hotová, platí dosavadní
+  }
+
+  _maskStep() {
+    const m = this.nextMask, sun = this.sky.sun
+    if (!m) { this.mask.update(sun); return }
+    m.update(sun)
+    if (!m.list.length) { this.mask.dispose(); this.mask = m; this.nextMask = null }
   }
 
   setLevel(level) {
@@ -81,12 +104,13 @@ export class World {
     this.houses.setQuality(L); this.city.setQuality(L.city)
     this.land.setFine(...L.fine)
     this.sky.applyQuality(L)
-    if (this.mask.size !== L.mask) { this.mask.dispose(); this.mask = new SunMask(this.renderer, this.land, L.mask); this.mask.update(this.sky.sun, true) }
+    if ((this.nextMask || this.mask).size !== L.mask) this._maskFrom(this.sky.sun, false)
     this.resize()
   }
 
   /** Hustota bodů při měřítku 1. */
-  density(level = this.level) {
+  density(level = this.level) { return World.density(level) }
+  static density(level) {
     const L = LEVELS[level]
     return Math.min(devicePixelRatio || 1, 2, Math.max(L.pr, Math.sqrt(L.mp * 1e6 / (innerWidth * innerHeight))))
   }
@@ -126,7 +150,7 @@ export class World {
     const cam = this.camera.position, L = LEVELS[this.level]
     U.uTime.value = time; U.uCam.value.copy(cam)
     this.land.update(focus.x, focus.z, L.reach)
-    this.mask.update(this.sky.sun)
+    this._maskStep()
     this.ground.update(this.camera, this.renderer.domElement.height)
     this.trees.update(cam, 2)
     this.houses.update(cam, cam.y - this.land.ground(cam.x, cam.z), dt)
@@ -139,18 +163,93 @@ export class World {
     // hlídat přímo rozměr: iPhone při otočení a schování lišt hlásí resize dřív, než platí
     if (innerWidth !== this.w || innerHeight !== this.h) this.resize()
     this.renderer.info.reset(); this.sky.render(dt, focus)
+    if (++this.frames % 20 === 0 && !this.timing) this._time()
+  }
+
+  /** Změřit, kdy grafika tenhle snímek dokončí (počítá se od začátku snímku, viz main.js). Safari jinak čas grafiky neprozradí. */
+  _time() {
+    const gl = this.renderer.getContext(), s = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), t0 = this.began, { port1, port2 } = new MessageChannel()
+    gl.flush(); this.timing = true
+    port1.onmessage = () => {
+      const t = performance.now() - t0, ok = gl.getSyncParameter(s, gl.SYNC_STATUS) === gl.SIGNALED
+      if (!ok && t < 200) { port2.postMessage(0); return }
+      gl.deleteSync(s); port1.close(); this.timing = false
+      if (ok) this.onLoad(t)
+    }
+    port2.postMessage(0)
+  }
+
+  /**
+   * Přeložit shadery předem a souběžně. První snímek by je jinak překládal jeden po druhém
+   * a stránka u toho pár vteřin stála. Které to budou, ukáže snímek nanečisto: projde
+   * celým zpracováním obrazu, jen místo kreslení si zapíše, čím by se kreslilo.
+   * @param frame() jeden snímek hry
+   * @returns materiály, které se použijí
+   */
+  compile(frame) {
+    const r = this.renderer, sky = this.sky, draw = r.renderBufferDirect, env = sky.envDir.clone(), list = new Map(); sky.dry = true
+    const add = (mat, obj, cam, scene, rt) => list.set(mat.id + (obj.isInstancedMesh ? 'i' : ''), [mat, obj, cam, scene || this.scene, rt]) // bez scény se kreslí stíny
+    sky.render = (...a) => {
+      r.renderBufferDirect = (cam, scene, geo, mat, obj) => { if (!Array.isArray(obj.material)) add(mat, obj, cam, scene, r.getRenderTarget()) }
+      try { Object.getPrototypeOf(sky).render.apply(sky, a) } finally { r.renderBufferDirect = draw }
+    }
+    // světlo oblohy ani stíny mraků se nenakreslily
+    try { frame() } finally { delete sky.render; sky.dry = false; sky.shade.reset(); if (!env.equals(sky.envDir)) sky.envDir.set(0, 0, 0) }
+    // domy a vzdálené stromy teprve dorazí
+    const sample = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), main = [...list.values()].find(e => e[3] === this.scene && !e[0].isMeshDepthMaterial)
+    for (const m of [this.houses.mat, this.trees.farMat]) if (m && main) add(m, new THREE.Mesh(sample, m), ...main.slice(2))
+    const old = r.getRenderTarget()
+    for (const [mat, obj, cam, scene, rt] of list.values()) {
+      // three.js pozná hotový shader i podle pořadí přepínačů, a to se zapínáním mění → vždy podle abecedy
+      if (mat.defines && !mat.userData.sorted) { mat.defines = new Proxy(mat.defines, { ownKeys: d => Reflect.ownKeys(d).sort() }); mat.userData.sorted = true }
+      const m = obj.material; obj.material = mat // rozostření mění materiál téhož obdélníku za běhu
+      r.setRenderTarget(rt); r.compile(obj, cam, scene); obj.material = m
+    }
+    r.setRenderTarget(old)
+    return new Set([...list.values()].map(e => e[0]))
+  }
+
+  /** Počkat, až grafika doloží; stránka zatím žije. */
+  async _compiled() {
+    const all = this.renderer.info.programs
+    for (let i = 0; i < 600 && !all.every(p => p.isReady()); i++) await new Promise(ok => setTimeout(ok, 16))
+    // na seznam proměnných se čeká, než grafika dožene všechno zadané → zeptat se, dokud nekreslí
+    let t = performance.now()
+    for (const p of [...all]) { p.getUniforms(); if (performance.now() - t > 8) { await new Promise(ok => setTimeout(ok)); t = performance.now() } }
+  }
+
+  /** První obraz: shadery a po jedné i velké textury, ať není všechno v jednom snímku. */
+  async start(frame) {
+    const r = this.renderer, sky = this.sky, tex = new Set()
+    r.initTexture(this.land.basePhoto) // největší; za překladem by čekala ve frontě
+    // napodruhé, protože mraky se do vzduchu a stínů zapojí až po prvním snímku
+    const mats = this.compile(() => { frame(); sky.render(0, sky.light.target.position) })
+    for (const m of mats) for (const u of Object.values(m.uniforms || {})) if (u?.value?.isTexture && u.value.version && !u.value.isRenderTargetTexture) tex.add(u.value)
+    for (const t of tex) { r.initTexture(t); await new Promise(ok => setTimeout(ok)) }
+    await this._compiled()
+  }
+
+  /** Shadery jiného stupně kvality předem, ať přepnutí za letu neškubne. Hotové si three.js pamatuje. */
+  async prepare(level) {
+    const sky = this.sky, now = sky.opt, L = LEVELS[level]
+    sky.applyQuality({ ...now, clouds: L.clouds, flare: L.flare })
+    try { this.compile(() => { for (let i = 0; i < 2; i++) sky.render(0, sky.light.target.position) }) } finally { sky.applyQuality(now) }
+    do await new Promise(ok => setTimeout(ok, 50)); while (this.warming) // překládá se dál, jen neotravovat grafiku při rozjezdu
+    await this._compiled()
   }
 
   /** Urychlit doplnění stromů, domů a snímků v okolí (běží za menu, let na to nečeká). */
   async warm(focus, ms = 4000) {
     const t = performance.now(), cam = this.camera
-    cam.updateMatrixWorld()
+    cam.updateMatrixWorld(); this.warming = true
     for (let i = 0; performance.now() - t < ms; i++) {
       this.land.update(focus.x, focus.z, LEVELS[this.level].reach)
       this.ground.update(cam, innerHeight)
+      for (let k = 0; k < 12 && this.nextMask; k++) this._maskStep()
       const a = this.trees.update(cam.position, 6), b = this.houses.update(cam.position, 200)
-      if (i > 6 && a && b && this.ground.pending < 6) break
+      if (i > 6 && a && b && this.ground.pending < 6 && !this.nextMask) break
       await new Promise(r => setTimeout(r, 60))
     }
+    this.warming = false
   }
 }

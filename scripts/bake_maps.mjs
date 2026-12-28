@@ -28,8 +28,8 @@ async function bake(id, page) {
         while (todo.length) {
           const i = todo.shift(), bx = i & 7, by = i >> 3
           let r = null
-          for (let k = 0; k < 3 && !r; k++) r = await crew.ask('surf', { bx, by, n: 512, strict: true }).catch(e => { bad.push(`blok ${i}: ${e.message}`); return null })
-          r ||= await crew.ask('surf', { bx, by, n: 512 })
+          for (let k = 0; k < 3 && !r; k++) r = await crew.ask('surf', { bx, by, n: 512, strict: true, raw: true }).catch(e => { bad.push(`blok ${i}: ${e.message}`); return null })
+          r ||= await crew.ask('surf', { bx, by, n: 512, raw: true })
           for (let y = 0; y < 512; y++) surf.set(r.data.subarray(y * 2048, y * 2048 + 2048), ((by * 512 + y) * 4096 + bx * 512) * 4)
         }
       }))
