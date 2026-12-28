@@ -182,8 +182,7 @@ export class Atmosphere {
     if (c.pause > 0) { c.pause -= dt; return }
     const p = c.mat.uniforms.uProg
     p.value += c.speed * dt
-    const head = c.mid.clone().addScaledVector(c.dir, (Math.min(1, p.value) * 2 - 1) * c.half)
-    c.plane.position.copy(head)
+    c.plane.position.copy(c.mid).addScaledVector(c.dir, (Math.min(1, p.value) * 2 - 1) * c.half)
     c.plane.material.opacity = p.value < 1 ? 0.9 : 0
     if (p.value > 2.0) { // pás se dorozplynul → za chvíli poletí další
       p.value = 0
@@ -219,7 +218,7 @@ export class Atmosphere {
     tex.wrapS = THREE.RepeatWrapping
     const mat = new THREE.MeshBasicMaterial({
       map: tex, color: 0x99a3b0, transparent: true,
-      depthWrite: false, side: THREE.DoubleSide, fog: true,
+      depthWrite: false, side: THREE.DoubleSide, fog: true, forceSinglePass: true, // viz gates.js
     })
     const wind = this.cond.windVec
     const wl = Math.max(0.001, wind.length())
@@ -357,43 +356,25 @@ export class Atmosphere {
     const elev = Math.max(0, this.sun.elevDeg)
     const vis = Math.max(0, Math.min(1, (40 - elev) / 12)) // nad 40° se duha nevejde nad obzor
     if (vis <= 0) return
-    const c = document.createElement('canvas')
-    c.width = c.height = 512
-    const ctx = c.getContext('2d')
-    // per-pixel, ne tahy štětcem: překrývající se oblouky sčítaly alfu
-    // a z duhy byl bílý pruh. Pás fialová uvnitř (r 216) → červená vně (r 246).
-    const img = ctx.createImageData(512, 512)
-    for (let y = 0; y < 512; y++) {
-      for (let x = 0; x < 512; x++) {
-        const r = Math.hypot(x - 256, y - 256)
-        if (r < 216 || r > 246) continue
-        const t = (r - 216) / 30
-        const col = new THREE.Color().setHSL((270 * (1 - t)) / 360, 0.95, 0.55)
-        const i = (y * 512 + x) * 4
-        img.data[i] = col.r * 255
-        img.data[i + 1] = col.g * 255
-        img.data[i + 2] = col.b * 255
-        img.data[i + 3] = 235 * Math.sin(Math.PI * Math.pow(t, 0.72)) // vrchol k červené
-      }
+    // Jen úzký prstenec, ne čtverec s duhou uprostřed: ten by přes celou
+    // obrazovku míchal průhledné nic. Kruh 42° kolem protislunečního bodu,
+    // pás napříč: fialová uvnitř → červená vně, k okrajům mizí.
+    const D = 30000, R = D * Math.tan(42 * Math.PI / 180) / 231, BANDS = 12
+    const geo = new THREE.RingGeometry(216 * R, 246 * R, 96, BANDS), rgba = []
+    for (let i = 0; i <= BANDS; i++) {
+      const t = i / BANDS, c = new THREE.Color().setHSL((270 * (1 - t)) / 360, 0.95, 0.55).convertSRGBToLinear()
+      for (let k = 0; k <= 96; k++) rgba.push(c.r, c.g, c.b, 0.92 * Math.sin(Math.PI * Math.pow(t, 0.72))) // vrchol k červené
     }
-    ctx.putImageData(img, 0, 0)
-    const tex = new THREE.CanvasTexture(c)
-    // plátno je sRGB — bez anotace by se barvy vyplavily do pastelu
-    tex.colorSpace = THREE.SRGBColorSpace
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(rgba, 4))
     // Normální průhlednost, NE additive: na syté modré obloze aditivní
     // sčítání červenou nikdy nevyrobí (jen přisvětlí do bílo-modra).
-    const mat = new THREE.SpriteMaterial({
-      map: tex, transparent: true, fog: false,
+    this.rainbow = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, fog: false,
       // depthTest ANO: hory duhu zakrývají, takže z ní kouká jen oblouk
       // nad hřebeny — přesně jak to v údolí vypadá
       depthTest: true, depthWrite: false, opacity: 0.3 * vis,
-    })
-    this.rainbow = new THREE.Sprite(mat)
-    // kruh 42° kolem protislunečního bodu: poloměr = D·tan(42°); textura má
-    // střed pásu na 231/256 poloviny plátna → měřítko dorovná poměr
-    const D = 30000
-    const s = 2 * D * Math.tan(42 * Math.PI / 180) * (256 / 231)
-    this.rainbow.scale.set(s, s, 1)
+    }))
+    this.rainbow.lookAt(this.sunDir)
     this.group.add(this.rainbow)
   }
 
