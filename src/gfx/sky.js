@@ -3,14 +3,14 @@
 // jimi proletět, vrhají stíny a mezi nimi jdou vidět paprsky. Obojí
 // z knihoven @takram/three-atmosphere a three-clouds (MIT).
 import * as THREE from 'three'
-import { Effect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode } from 'postprocessing'
+import { Effect, EffectAttribute, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode } from 'postprocessing'
 import { AerialPerspectiveEffect, SkyMaterial, SunDirectionalLight } from '@takram/three-atmosphere'
 import { CloudsEffect } from '@takram/three-clouds'
 import { DataTextureLoader, STBNLoader, parseUint8Array } from '@takram/three-geospatial'
 import { DitheringEffect, LensFlareEffect } from '@takram/three-geospatial-effects'
 import { U } from './shading.js'
 import { WeatherMap, SIZE } from './weathermap.js'
-import { FxPass } from './fx.js'
+import { Chain, FxPass } from './fx.js'
 import { inflate, un8, un16 } from './codec.js'
 
 const RAD = Math.PI / 180, MAX_COLS = 3
@@ -117,7 +117,7 @@ export class Sky {
     }))
     this.bounce.frustumCulled = false; this.bounce.renderOrder = 2; this.envScene.add(this.bounce)
     this.pmrem = new THREE.PMREMGenerator(renderer)
-    this.envDir = new THREE.Vector3(); this.envPower = 1.1
+    this.envDir = new THREE.Vector3(); this.look = new THREE.Vector3(); this.envPower = 1.1
   }
 
   /** @param files výsledek skyFiles() */
@@ -130,9 +130,8 @@ export class Sky {
 
   _compose(atm, t) {
     const { renderer, scene, camera, opt } = this
-    const composer = this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: opt.msaa })
-    composer.autoRenderToScreen = false
-    composer.addPass(new RenderPass(scene, camera))
+    const chain = this.composer = new Chain(renderer, opt.msaa), { inputBuffer: raw, hdr, ldr } = chain
+    chain.add(new RenderPass(scene, camera), raw, raw)
 
     const clouds = this.clouds = new CloudsEffect(camera)
     Object.assign(clouds, atm)
@@ -159,25 +158,27 @@ export class Sky {
     patch(clouds.shadowPass.resolveMaterial, 'vec4 clippedHistory =', `${bad('history')} current;\n  vec4 clippedHistory =`)
     patch(clouds.cloudsPass.resolveMaterial, 'vec4 clippedColor =', `${bad('historyColor')} currentColor;\n  vec4 clippedColor =`)
 
+
     const air = this.air = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: false, ...atm })
     air.worldToECEFMatrix.copy(this.toECEF)
     air.stbnTexture = t.stbn
     // mraky už jsou v atmosféře započtené, jen se přikryjí přes obraz
     const link = () => { air.overlay = clouds.atmosphereOverlay; air.shadowLength = clouds.atmosphereShadowLength }
     clouds.events.addEventListener('change', link); link()
-    composer.addPass(new EffectPass(camera, clouds, air))
+    chain.add(new EffectPass(camera, clouds, air), raw, hdr)
 
-    this.grade = gradeUniforms()
-    const tone = () => [new ToneMappingEffect({ mode: ToneMappingMode.AGX }), new GradeEffect(this.grade)]
-    this.flare = new LensFlareEffect({ intensity: 0.0022 }); this.flare.thresholdLevel = 6; this.flare.thresholdRange = 3
-    composer.addPass(this.toneFlare = new EffectPass(camera, this.flare, ...tone()))
-    composer.addPass(this.tonePlain = new EffectPass(camera, ...tone()))
-    this.heat = new HeatEffect()
-    composer.addPass(this.heatPass = new EffectPass(camera, this.heat)); this.heatPass.enabled = false // jen když je co chvět
-    composer.addPass(this.fx = new FxPass(this.fxScene, camera))
-    composer.addPass(this.lastPlain = new EffectPass(camera, new DitheringEffect()))
-    composer.addPass(this.lastAA = new EffectPass(camera, new SMAAEffect(), new DitheringEffect()))
-    this.lastPlain.renderToScreen = this.lastAA.renderToScreen = true
+    this.grade = gradeUniforms(); this.heat = new HeatEffect()
+    const tone = () => [this.heat, new ToneMappingEffect({ mode: ToneMappingMode.AGX }), new GradeEffect(this.grade), new DitheringEffect()]
+    this.flare = new LensFlareEffect(); this.flare.thresholdLevel = 6; this.flare.thresholdRange = 3
+    this.flare.setAttributes(EffectAttribute.NONE) // čte jen vlastní zmenšeniny, takže se snese s chvěním vzduchu v jednom průchodu
+    const glow = this.flare.update; this.flare.update = (...a) => { if (this.flare.intensity) glow.apply(this.flare, a) }
+    this.toneFlare = chain.add(new EffectPass(camera, this.flare, ...tone()), hdr, ldr)
+    this.tonePlain = chain.add(new EffectPass(camera, ...tone()), hdr, ldr)
+    chain.add(new FxPass(this.fxScene, camera), ldr, ldr)
+    // Hrany obrazu hlídá SMAA na všech stupních. MSAA scény samo nestačí: vzduch a nebe se
+    // přidávají až po sloučení vzorků podle jediné hloubky, takže obrysy proti obloze, výřezy
+    // stromů ani brány nevyhladí; pomáhá jen drobným domům, ať za letu nejiskří.
+    this.lastAA = chain.add(new EffectPass(camera, new SMAAEffect()), ldr, null)
     this.applyQuality(opt)
   }
 
@@ -190,9 +191,8 @@ export class Sky {
     c.shadow.maxFar = 60000
     c.clouds.maxRayDistance = o.cloudFar
     c.clouds.maxShadowLengthRayDistance = 6e4
-    if (this.composer.multisampling !== o.msaa) this.composer.multisampling = o.msaa
+    this.composer.multisampling = o.msaa
     this.toneFlare.enabled = o.flare; this.tonePlain.enabled = !o.flare
-    this.lastAA.enabled = !o.msaa; this.lastPlain.enabled = !!o.msaa
     if (this.light.shadow.mapSize.x !== o.shadow) { this.light.shadow.mapSize.setScalar(o.shadow); this.light.shadow.map?.dispose(); this.light.shadow.map = null }
     if (this.w) this.setWeather(this.w)
   }
@@ -234,7 +234,6 @@ export class Sky {
   /** Chvění nad zdroji termiky: cols [{x, y, r, h, s}] v souřadnicích obrazu. */
   setThermals(cols, time) {
     const n = Math.min(cols.length, MAX_COLS), g = this.heat.uniforms
-    this.heatPass.enabled = n > 0
     g.get('uT').value = time; g.get('uCount').value = n
     for (let i = 0; i < n; i++) { g.get('uCols').value[i].set(cols[i].x, cols[i].y, cols[i].r, cols[i].h); g.get('uStr').value[i] = cols[i].s }
   }
@@ -261,9 +260,12 @@ export class Sky {
       U.uCloudMap.value = s.map; U.uCloudN.value = Math.min(4, s.cascadeCount); U.uCloudTop.value = s.topHeight
       for (let i = 0; i < U.uCloudN.value; i++) U.uCloudMat.value[i].copy(s.matrices[i])
     }
+    // záře vzniká jen ze slunečního kotouče (práh 6): bez něj v záběru se dvacet zmenšenin nepočítá
+    const cam = this.camera, t = Math.tan(cam.fov * RAD / 2) * Math.hypot(1, cam.aspect)
+    this.flare.intensity = cam.getWorldDirection(this.look).dot(this.sun) > Math.cos(Math.atan(t) + 0.03) ? 0.0022 : 0
     this.renderer.toneMappingExposure = this.exposure
     this.composer.render(dt)
   }
 
-  setSize(w, h) { this.composer?.setSize(w, h) }
+  setSize() { this.composer?.setSize() }
 }
