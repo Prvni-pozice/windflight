@@ -204,6 +204,22 @@ export class Sky {
     this.light.transmittanceTexture = atm.transmittanceTexture
     this.map = new WeatherMap(this.renderer, this.frame, weather)
     this._compose(atm, tex)
+    this._warm()
+  }
+
+  /**
+   * Zadat překlad shaderů oblohy hned. Běží v grafickém procesu souběžně, zatímco se staví
+   * krajina; jinak by na každý zvlášť čekal první snímek (a na záři ten, kdy slunce poprvé
+   * vyjde do záběru). Skladba se projde naprázdno, jen místo kreslení se překládá.
+   */
+  _warm() {
+    const r = this.renderer, draw = r.render
+    r.render = (scene, cam) => {
+      scene.traverse(o => { if (o.material?.isRawShaderMaterial) o.material.onBeforeRender(r) }) // mraky si tu dozapínají volby
+      r.compile(scene, cam)
+    }
+    this.flare.intensity = 1
+    try { this.composer.render(0, p => p instanceof EffectPass) } finally { r.render = draw; this.shade.reset() }
   }
 
   _compose(atm, t) {

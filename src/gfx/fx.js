@@ -44,10 +44,11 @@ export class Chain {
     for (const p of this.passes) p.setSize(x, y)
   }
 
-  render(dt) {
+  /** @param only které průchody (jinak všechny zapnuté) */
+  render(dt, only = () => true) {
     const r = this.renderer, gl = r.getContext()
     for (const p of this.passes) {
-      if (!p.enabled) continue
+      if (!p.enabled || !only(p)) continue
       // cíl se celý přepíše → mobilní grafika nemusí načítat, co v něm bylo
       if (p.to && p.to !== p.from) { r.setRenderTarget(p.to); gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]) }
       p.render(r, p.from, p.to, dt)
