@@ -34,7 +34,7 @@ import { initFullscreen } from './fullscreen.js'
 import { track, trackVisit, once, fpsBucket } from './stats.js'
 import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
 import {
-  profile, recordFlight, getBest, setBest, bestKey, pruneDaily, selectedGlider, selectGlider, addStamp, stampCount,
+  profile, recordFlight, getBest, setBest, bestKey, pruneDaily, selectedGlider, selectGlider, addStamp, stampCount, GLIDER_UNLOCK,
 } from './profile.js'
 import { uploadGhost, fetchGhost, getSavedName } from './leaderboard.js'
 import { buildCard, shareChallenge } from './share.js'
@@ -480,10 +480,11 @@ class Game {
       if (d < 9000) near.push({ m, d })
       // razítko: stačí přeletět (do 350 m vodorovně), výška nerozhoduje
       if (d < 350 && !this.launch) {
-        const got = addStamp(m.id, this.today, this.sets)
+        const per = GLIDER_UNLOCK[this.glider.spec.id].per // s motorem jen díl razítka
+        const got = addStamp(m.id, this.today, this.sets, per)
         if (got) {
           this.vario.blip({ freq: 700, dur: 0.14, vol: 0.12, to: 1050 })
-          this.ui.toast(`📒 Razítko do deníku: ${m.name} (${stampCount()}/${this.markTotal})` +
+          this.ui.toast(`📒 ${per ? `1/${per} razítka` : 'Razítko'} do deníku: ${m.name} (${stampCount().toLocaleString('cs')}/${this.markTotal})` +
             got.map(b => ` · ${b.icon} ${b.name}!`).join(''), 3400)
         }
       }

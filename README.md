@@ -56,6 +56,8 @@ a znovu načíst stránku (`switchRegion` v `src/regions.js`); odkazem jde
   hradů, rozhleden a vrcholů v krajině (`src/places.js`).
 - **📒 Letecký deník**: 3 132 míst (200 hradů, 993 zámků, 463 rozhleden,
   1 380 vrcholů, 96 letišť). Přelet do 350 m = razítko, v jakémkoli letu.
+  S motorem jen díl podle průměrné rychlosti proti větroni (Edge 1/4, F-15 1/9,
+  `per` v `src/profile.js`); větroň ho doplní na celé, do sad platí jen celá.
   Mapa Česka se zaplňuje, čtyři sady (Koruna hor Česka, Slavné hrady, Zámky,
   Český ráj) dávají odznaky, 10 razítek odemyká Orlíka.
 - **🌾 Přistání do pole**: měkké dosednutí na rovinu (ne do lesa, ne

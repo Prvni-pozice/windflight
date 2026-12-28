@@ -37,8 +37,10 @@ export const GLIDER_UNLOCK = {
   orlik: { need: ['stamps10'], hint: 'odemkne 10 razítek v deníku' },
   vso10: { need: ['streak3'], hint: 'odemkne série 3 dny' },
   racer: { need: ['silver_h', 'silver_d', 'silver_t'], hint: 'odemkne kompletní Stříbrné C' },
-  edge: { need: [], hint: '', motor: true }, // motorová letadla jsou volná hned (planes.js)
-  f15: { need: [], hint: '', motor: true },
+  // motorová letadla jsou volná hned (planes.js); per = kolikrát rychleji než větroň obletí tutéž trať
+  // (průměry na českých tratích: větroň 28 m/s, Edge 100, F-15 247) → tolikátý díl razítka dostanou
+  edge: { need: [], hint: '', motor: true, per: 4 },
+  f15: { need: [], hint: '', motor: true, per: 9 },
 }
 
 const RANKS = [[12, 'Diamantový plachtař'], [8, 'Zlatý plachtař'], [4, 'Stříbrný plachtař'], [1, 'Sólista'], [0, 'Žák']]
@@ -50,6 +52,7 @@ export function profile() {
     cache = {
       flights: 0, finishes: 0, badges: {}, streak: { last: '', n: 0, best: 0 }, glider: 'standard', freeBest: 0,
       stamps: {}, // id místa → datum prvního přeletu (Letecký deník)
+      parts: {}, // id místa → kolikátý díl razítka je z motorového letadla
     }
     try { Object.assign(cache, JSON.parse(localStorage.getItem(KEY) || '{}')) } catch { /* rozbitý storage */ }
   }
@@ -131,20 +134,29 @@ export function recordFlight(f) {
 
 // ── Letecký deník ────────────────────────────────────────────────────
 export const hasStamp = id => !!profile().stamps[id]
-export const stampCount = () => Object.keys(profile().stamps).length
+/** Díl razítka z motorového letadla (4 = čtvrtina), 0 = žádný. */
+export const stampPart = id => profile().parts[id] || 0
+/** Razítka i s díly z motorových letadel, na desetiny dolů (ať 9,96 nevypadá jako deset). */
+export const stampCount = () => {
+  const p = profile(), n = Object.values(p.parts).reduce((a, per) => a + 1 / per, Object.keys(p.stamps).length)
+  return Math.floor(n * 10 + 1e-6) / 10
+}
 
 /**
  * Zapíše razítko za přelet místa. Vrátí NOVĚ získané odznaky (sběratelské
  * a za dokončené sady), nebo null, když už razítko bylo.
  * @param sets { klíč: { ids: [...] } } — sady z places.js
+ * @param per kolikátý díl razítka se počítá (motorová letadla); větroň ho pak doplní na celé.
+ *            Do sad se počítají jen celá razítka.
  */
-export function addStamp(id, today, sets = {}) {
+export function addStamp(id, today, sets = {}, per = 1) {
   const p = profile()
-  if (p.stamps[id]) return null
-  p.stamps[id] = today
+  if (p.stamps[id] || per >= p.parts[id]) return null
+  if (per > 1) p.parts[id] = per
+  else { p.stamps[id] = today; delete p.parts[id] }
   const had = new Set(Object.keys(p.badges))
   const give = b => { if (!p.badges[b]) p.badges[b] = today }
-  const n = Object.keys(p.stamps).length
+  const n = stampCount()
   if (n >= 10) give('stamps10')
   if (n >= 50) give('stamps50')
   for (const [key, s] of Object.entries(sets)) {

@@ -7,7 +7,7 @@ import { IMAGERY } from './geo.js'
 import { loadPlaces, searchPlaces, nearestPlace, distKm, MARK_ICON } from './places.js'
 import {
   BADGES, GLIDER_UNLOCK, profile, rankName, gliderUnlocked, selectedGlider, getBest, bestKey, streakNow, dailyDoneToday,
-  hasStamp, stampCount,
+  hasStamp, stampPart, stampCount,
 } from './profile.js'
 
 export function formatTime(ms) {
@@ -821,8 +821,8 @@ export class UI {
       const el = box.children[i], m = list[i]
       if (!m) { place(el, null); continue }
       place(el, m.sx, m.sy, 'block')
-      const got = hasStamp(m.id)
-      put(el, `${got ? '✓' : MARK_ICON[m.type]} ${m.name}${m.type === 'V' && m.ele ? ' ' + m.ele + ' m' : ''}`)
+      const got = hasStamp(m.id), part = stampPart(m.id)
+      put(el, `${got ? '✓' : part ? '1/' + part : MARK_ICON[m.type]} ${m.name}${m.type === 'V' && m.ele ? ' ' + m.ele + ' m' : ''}`)
       el.classList.toggle('got', got)
     }
   }
@@ -840,7 +840,7 @@ export class UI {
       k[1]++
       if (st[m.id]) k[0]++
     }
-    $('diary-total').textContent = `${stampCount()} z ${d.marks.length} razítek · ` +
+    $('diary-total').textContent = `${stampCount().toLocaleString('cs')} z ${d.marks.length} razítek · ` +
       Object.entries(byKind).map(([k, [a, b]]) => `${MARK_ICON[k]} ${a}/${b}`).join(' · ')
 
     // mapa Česka: všechna místa slabě, nasbíraná svítí
@@ -850,9 +850,9 @@ export class UI {
     const Y = lat => (CZ_BOX.lat1 - lat) / (CZ_BOX.lat1 - CZ_BOX.lat0) * cv.height
     c.fillStyle = 'rgba(159, 208, 245, 0.22)'
     for (const m of d.marks) if (!st[m.id]) c.fillRect(X(m.lon) - 1, Y(m.lat) - 1, 2, 2)
-    c.fillStyle = '#7dffb0'
     for (const m of d.marks) {
-      if (!st[m.id]) continue
+      if (!st[m.id] && !stampPart(m.id)) continue
+      c.fillStyle = st[m.id] ? '#7dffb0' : '#ffb84d' // oranžově jen díl z motorového letadla
       c.beginPath(); c.arc(X(m.lon), Y(m.lat), 3.5, 0, Math.PI * 2); c.fill()
     }
     // kde právě létám

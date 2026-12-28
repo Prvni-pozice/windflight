@@ -80,6 +80,25 @@ await test('Letecký deník: razítko jen jednou, sběratelské odznaky a dokon�
   assert.equal(P.gliderUnlocked('vso10'), false)
 })
 
+await test('Letecký deník s motorem: jen díl razítka podle rychlosti, větroň ho doplní na celé', () => {
+  localStorage.clear(); P._resetCache()
+  const { edge, f15 } = P.GLIDER_UNLOCK, sets = { hrady: { ids: ['a', 'b'] } }
+  assert.deepEqual(P.addStamp('a', 'd', sets, f15.per), []); assert.equal(P.stampCount(), 0.1); assert.equal(P.hasStamp('a'), false)
+  assert.equal(P.addStamp('a', 'd', sets, f15.per), null)                                   // podruhé totéž nic
+  assert.deepEqual(P.addStamp('a', 'd', sets, edge.per), []); assert.equal(P.stampPart('a'), 4) // pomalejší letadlo dá větší díl
+  assert.equal(P.addStamp('a', 'd', sets, f15.per), null); assert.equal(P.stampPart('a'), 4)    // a rychlejší ho nezmenší
+  assert.deepEqual(P.addStamp('b', 'd', sets, edge.per), [], 'sada z dílů nesmí být hotová')
+  P.addStamp('a', 'd', sets); assert.equal(P.stampPart('a'), 0)
+  assert.deepEqual(P.addStamp('b', 'd', sets).map(b => b.id), ['set_hrady']); assert.equal(P.stampCount(), 2)
+  // Orlík: 2 celá + 72 devítin = 10
+  for (let i = 0; i < 71; i++) assert.deepEqual(P.addStamp('m' + i, 'd', sets, f15.per), [])
+  assert.equal(P.gliderUnlocked('orlik'), false); assert.equal(P.stampCount(), 9.8)
+  assert.deepEqual(P.addStamp('m71', 'd', sets, f15.per).map(b => b.id), ['stamps10']); assert.equal(P.gliderUnlocked('orlik'), true)
+  // profil z verze 1 (bez dílů) se načte beze ztráty
+  localStorage.setItem('windflight-profile', JSON.stringify({ stamps: { x: '2026-08-08', y: '2026-08-09' }, badges: { solo: '2026-08-08' } })); P._resetCache()
+  assert.equal(P.stampCount(), 2); assert.deepEqual(P.addStamp('z', 'd', {}, 9), [])
+})
+
 await test('přistání do pole dá odznak Polňák, náraz ne', () => {
   assert.ok(!flight({}).some(b => b.id === 'field'))
   assert.ok(flight({ landed: true }).some(b => b.id === 'field'))
