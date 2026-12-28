@@ -37,6 +37,8 @@ export const GLIDER_UNLOCK = {
   orlik: { need: ['stamps10'], hint: 'odemkne 10 razítek v deníku' },
   vso10: { need: ['streak3'], hint: 'odemkne série 3 dny' },
   racer: { need: ['silver_h', 'silver_d', 'silver_t'], hint: 'odemkne kompletní Stříbrné C' },
+  edge: { need: [], hint: '', motor: true }, // motorová letadla jsou volná hned (planes.js)
+  f15: { need: [], hint: '', motor: true },
 }
 
 const RANKS = [[12, 'Diamantový plachtař'], [8, 'Zlatý plachtař'], [4, 'Stříbrný plachtař'], [1, 'Sólista'], [0, 'Žák']]
@@ -90,10 +92,12 @@ export function dailyDoneToday(today) { return profile().streak.last === today }
 
 /**
  * Zapíše dokončený let (i náraz) a vrátí NOVĚ získané odznaky.
- * @param f { type, online, finished, scoring, ms, stats:{gain, distM}, prox, today }
+ * @param f { type, online, finished, scoring, ms, stats:{gain, distM}, prox, today, motor }
  */
 export function recordFlight(f) {
   const p = profile()
+  // odznaky jsou za plachtění: s motorem by je člověk měl za pár minut
+  if (f.motor) { p.motor = (p.motor || 0) + 1; save(); return [] }
   const had = new Set(Object.keys(p.badges))
   const give = id => { if (!p.badges[id]) p.badges[id] = f.today }
   p.flights++
@@ -151,6 +155,9 @@ export function addStamp(id, today, sets = {}) {
 }
 
 // ── rekordy a duchové po tratích ─────────────────────────────────────
+/** Rekord tratě je zvlášť pro větroně (jako dřív) a zvlášť pro každé motorové letadlo. */
+export const bestKey = key => (GLIDER_UNLOCK[selectedGlider()].motor ? selectedGlider() + ':' + key : key)
+
 /** @returns { ms, splits:[ms…], ghost: base64|undefined } | null */
 export function getBest(key) {
   try {

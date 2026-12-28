@@ -33,6 +33,7 @@ export class Vario {
       this.windFilter.frequency.value = 400
       this.windGain = this.ctx.createGain()
       this.windGain.gain.value = 0
+      this.air = src
       src.connect(this.windFilter)
       this.windFilter.connect(this.windGain)
       this.windGain.connect(this.ctx.destination)
@@ -162,6 +163,36 @@ export class Vario {
     w.gain.gain.setTargetAtTime(this.muted ? 0 : 0.055 * Math.min(1, k * 8), t, 0.08)
   }
 
+  /**
+   * Motor letadla, volat každý snímek; null = ticho.
+   * @param e { jet, rpm 0–1, burner 0–1 forsáž }
+   */
+  engine(e) {
+    if (!this.ctx) return
+    const t = this.ctx.currentTime, c = this.ctx
+    if (!e) { this._engine?.out.gain.setTargetAtTime(0, t, 0.12); return }
+    if (this._engine?.jet !== e.jet) {
+      if (this._engine) { this._engine.oscs.forEach(o => o.stop()); this.air.disconnect(this._engine.air); this._engine.out.disconnect() }
+      const out = c.createGain(), low = c.createBiquadFilter(), air = c.createBiquadFilter(), airGain = c.createGain(), tone = c.createGain(), roar = c.createBiquadFilter(), roarGain = c.createGain()
+      out.gain.value = airGain.gain.value = roarGain.gain.value = 0; low.type = air.type = roar.type = 'lowpass'; roar.frequency.value = 170
+      // vrtule: tři listy + klikovka o oktávu níž; proud: hukot vzduchu a hvizd lopatek
+      const oscs = (e.jet ? [['sine', 1], ['triangle', 1.334]] : [['sawtooth', 1], ['square', 0.5], ['sawtooth', 1.008]]).map(([type, mul]) => { const o = c.createOscillator(); o.type = type; o.connect(low); o.start(); return Object.assign(o, { mul }) })
+      low.connect(tone); tone.connect(out); this.air.connect(air); air.connect(airGain); airGain.connect(out); air.connect(roar); roar.connect(roarGain); roarGain.connect(out); out.connect(c.destination)
+      this._engine = { jet: e.jet, out, low, air, airGain, tone, roarGain, oscs }
+    }
+    const n = this._engine, r = e.rpm, set = (p, v, k = 0.08) => p.setTargetAtTime(v, t, k)
+    set(n.out.gain, this.muted ? 0 : 1)
+    n.oscs.forEach(o => set(o.frequency, (e.jet ? 700 + 1900 * r : 52 + 88 * r) * o.mul))
+    set(n.low.frequency, e.jet ? 5000 : 320 + 1300 * r); set(n.tone.gain, e.jet ? 0.006 + 0.008 * r : 0.035 + 0.05 * r)
+    set(n.air.frequency, e.jet ? 350 + 1500 * r : 500); set(n.airGain.gain, e.jet ? 0.05 + 0.13 * r : 0.05 * r); set(n.roarGain.gain, e.jet ? 0.9 * e.burner : 0, 0.15)
+  }
+
+  /** Rázová vlna: dvojité zadunění (od nosu a od ocasu). */
+  boom() {
+    this.noise({ dur: 0.9, cutoff: 420, to: 45, vol: 0.5 })
+    for (const delay of [0, 0.14]) this.blip({ freq: 72, dur: 0.6, type: 'sine', vol: 0.34, to: 26, delay })
+  }
+
   /** Dosednutí do pole: žuchnutí podvozku a drncání po drnech, než se zastavíš. */
   touchdown() {
     this.blip({ freq: 82, dur: 0.3, type: 'sine', vol: 0.26, to: 38 })
@@ -179,6 +210,7 @@ export class Vario {
     if (this.windGain) this.windGain.gain.setTargetAtTime(0, t, 0.05)
     if (this.whistleGain) this.whistleGain.gain.setTargetAtTime(0, t, 0.05)
     if (this._winch) this._winch.gain.gain.setTargetAtTime(0, t, 0.05)
+    this.engine(null)
   }
 
   /** Šum větru: v = m/s vzdušné rychlosti, buffet = přetažení. */

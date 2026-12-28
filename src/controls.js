@@ -1,8 +1,7 @@
 // controls.js — vstup letadla:
 //  mobil: náklon telefonu (DeviceOrientation) — beta = pitch, gamma = roll,
-//         mapování os podle orientace displeje; plyn ± tlačítka na obrazovce
-//  desktop: šipky/WASD = pitch+roll, W/S nebo +/- … plyn = Shift/Ctrl i W/S?
-//         → finálně: ↑↓ pitch, ←→ roll, W = plyn +, S = plyn −
+//         mapování os podle orientace displeje; plyn = páka na obrazovce
+//  desktop: ↑↓ pitch, ←→ (A/D) roll, W = plyn +, S = plyn −
 // Kalibrace: neutrální náklon se sejme při startu (hráč drží mobil pohodlně).
 //
 // Režimy na mobilu (přepínatelné za letu, viz setMode): 'tilt' = náklon
@@ -17,8 +16,7 @@ export class FlightControls {
     this.tilt = { beta: null, gamma: null }
     this.neutralB = null
     this.neutralG = null
-    this.thrUpHeld = false
-    this.thrDnHeld = false
+    this.lever = null            // plyn nastavený pákou na obrazovce 0–1, hra si ho vyzvedne
     this.tiltActive = false      // tečou data z akcelerometru
     this.tiltAvailable = false   // povolení uděleno → jde nabídnout režim náklonu
     this.mode = settings.get('controlMode') === 'touch' ? 'touch' : 'tilt'
@@ -33,9 +31,9 @@ export class FlightControls {
     this.stick = { active: false, dx: 0, dy: 0, id: null }
     addEventListener('touchstart', e => {
       if (this.mode !== 'touch') return
-      if (e.target.closest && e.target.closest('.overlay, button, input')) return
+      if (e.target.closest && e.target.closest('.overlay, button, input, #throttle')) return
       const t = e.changedTouches[0]
-      this.stick.active = true
+      this.stick.active = this.touched = true
       this.stick.id = t.identifier
       this.stick.x0 = t.clientX
       this.stick.y0 = t.clientY
@@ -72,7 +70,7 @@ export class FlightControls {
     // myš jako knipl: podržet levé tlačítko a táhnout (desktop)
     this.mouse = { active: false, dx: 0, dy: 0 }
     addEventListener('mousedown', e => {
-      if (e.button !== 0 || e.target.closest('.overlay, button, input, #hud')) return
+      if (e.button !== 0 || e.target.closest('.overlay, button, input, #hud, #throttle')) return
       this.mouse.active = true
       this.mouse.x0 = e.clientX
       this.mouse.y0 = e.clientY
@@ -116,7 +114,7 @@ export class FlightControls {
     // dvouprstý tap = přepnout minimapu (event 'wf-map')
     let lastTap = 0
     addEventListener('touchend', e => {
-      if (e.target.closest && e.target.closest('.overlay, button, input')) return
+      if (e.target.closest && e.target.closest('.overlay, button, input, #throttle')) return
       if (e.touches.length === 0 && e.changedTouches.length >= 2) {
         dispatchEvent(new Event('wf-map'))
         return
@@ -231,19 +229,14 @@ export class FlightControls {
     this._calRemaining = 45
   }
 
-  bindThrottleButtons(upEl, dnEl) {
-    const bind = (el, prop) => {
-      const on = e => { e.preventDefault(); this[prop] = true }
-      const off = e => { e.preventDefault(); this[prop] = false }
-      el.addEventListener('touchstart', on, { passive: false })
-      el.addEventListener('touchend', off)
-      el.addEventListener('touchcancel', off)
-      el.addEventListener('mousedown', on)
-      el.addEventListener('mouseup', off)
-      el.addEventListener('mouseleave', off)
+  /** Páka plynu na obrazovce: táhnout prstem nebo myší (nahoře = plný plyn). */
+  bindThrottle(el) {
+    const set = e => {
+      const r = el.getBoundingClientRect()
+      this.lever = Math.max(0, Math.min(1, 1 - (e.clientY - r.top - 12) / (r.height - 24)))
     }
-    bind(upEl, 'thrUpHeld')
-    bind(dnEl, 'thrDnHeld')
+    el.addEventListener('pointerdown', e => { e.preventDefault(); el.setPointerCapture(e.pointerId); set(e) })
+    el.addEventListener('pointermove', e => { if (el.hasPointerCapture(e.pointerId)) set(e) })
   }
 
   /**
@@ -269,7 +262,7 @@ export class FlightControls {
   }
 
   getInput() {
-    let pitch = 0, roll = 0
+    let pitch = 0, roll = 0, tilted = false
 
     // JEDEN směr výšky pro VŠECHNY vstupy — tohle je celé to místo, kde se
     // rozhoduje, co znamená "přitáhnout". Výchozí (invertY = false) je
@@ -318,6 +311,7 @@ export class FlightControls {
       //  invertY = false → k sobě = nos NAHORU, stoupám (výchozí, jako knipl)
       //  invertY = true  → k sobě = nos DOLŮ (pro toho, komu sedí opak)
       const dir = -s
+      tilted = true
       // mrtvá zóna 1,5° = klid v ruce znamená klid na kniplu
       const dz = v => Math.sign(v) * Math.max(0, Math.abs(v) - 1.5)
       pitch += dir * Math.max(-1, Math.min(1, dz(this._bF - this.neutralB) / (44 / this.sens)))
@@ -335,8 +329,9 @@ export class FlightControls {
     return {
       pitch: shape(pitch),
       roll: shape(roll),
-      thrUp: this.thrUpHeld || !!this.keys.KeyW,
-      thrDn: this.thrDnHeld || !!this.keys.KeyS,
+      // plyn motorových letadel: W přidat, S ubrat, na ovladači spouště
+      thr: (this.keys.KeyW ? 1 : 0) - (this.keys.KeyS ? 1 : 0) + (pad?.buttons?.[7]?.value || 0) - (pad?.buttons?.[6]?.value || 0),
+      hold: tilted || this.stick.active || (this.mode === 'touch' && this.touched), // výchylka = náklon, viz planes.js
       reset: !!this.keys.KeyR,
     }
   }

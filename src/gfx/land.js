@@ -161,8 +161,8 @@ export class Land {
     if ((f.row += k) === f.n) { this.feeds.shift(); f.ok(f.tex) }
   }
 
-  /** Průběžně: porost po blocích kolem letadla a jemné výšky pod ním. */
-  update(x, z, reach) {
+  /** Průběžně: porost po blocích kolem letadla a jemné výšky pod ním (ne v rychlosti, kdy by se hned zahodily). */
+  update(x, z, reach, fast = false) {
     this._pour()
     if (this.busy < (this.crew.file ? 6 : 2)) { // zapečený blok je jen malý soubor
       let best = -1, bd = reach
@@ -174,7 +174,7 @@ export class Land {
       }
       if (best >= 0) this._block(best)
     }
-    if (this.fineN && !this.fineBusy && performance.now() > this.fineWait) {
+    if (this.fineN && !fast && !this.fineBusy && performance.now() > this.fineWait) {
       let f = this.fine; if (f && (f.n !== this.fineN || f.step !== this.fineStep)) f = null // jiný stupeň kvality
       const size = this.fineN * this.fineStep, lim = size * 0.18
       const cx = Math.max(size / 2, Math.min(this.sx - size / 2, x)), cz = Math.max(size / 2, Math.min(this.sz - size / 2, z))

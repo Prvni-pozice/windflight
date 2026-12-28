@@ -146,10 +146,11 @@ export class World {
    * Jednou za snímek, když už kamera stojí na místě.
    * @param focus kolem čeho držet detail; clouds, rain viz weathermap.js
    */
-  update(dt, time, focus, clouds, rain) {
+  /** @param fast letí se tak rychle, že nejjemnější reliéf nemá smysl stahovat */
+  update(dt, time, focus, clouds, rain, fast) {
     const cam = this.camera.position, L = LEVELS[this.level]
     U.uTime.value = time; U.uCam.value.copy(cam)
-    this.land.update(focus.x, focus.z, L.reach)
+    this.land.update(focus.x, focus.z, L.reach, fast)
     this._maskStep()
     this.ground.update(this.camera, this.renderer.domElement.height)
     this.trees.update(cam, 2)

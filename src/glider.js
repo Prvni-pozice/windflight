@@ -7,6 +7,9 @@
 //  - vítr snáší kluzák (poloha = vzduchová rychlost + vítr)
 import * as THREE from 'three'
 import { buildGliderModel } from './gfx/glider-model.js'
+import { buildPlaneModel } from './gfx/plane-model.js'
+import { Smoke } from './gfx/plane-fx.js'
+import { PLANES, fly, ready } from './planes.js'
 
 const G = 9.81
 export const V_MIN_SINK = 23   // m/s (~83 km/h) rychlost minimálního opadání
@@ -54,6 +57,12 @@ export const GLIDERS = {
   },
 }
 
+/** Všechno, do čeho se dá přesednout: větroně a motorová letadla (planes.js). */
+export const AIRCRAFT = { ...GLIDERS, ...PLANES }
+
+/** Model podle vzhledu ve specifikaci. */
+export const buildModel = spec => (spec.engine ? buildPlaneModel : buildGliderModel)(spec.look)
+
 export function polarSink(v, spec = GLIDERS.standard) {
   const dv = v - spec.vMinSink
   return spec.sinkMin + (dv > 0 ? spec.kFast : spec.kSlow) * dv * dv
@@ -75,6 +84,11 @@ export class Glider {
     this.stalled = 0        // >0 = zbývající čas přetažení
     this.crashed = false
     this.landed = false     // měkké dosednutí na rovinu = přistání do pole, ne náraz
+    // jen motorová letadla: poloha, vektor rychlosti, plyn 0–1, otáčky, přetížení
+    this.q = new THREE.Quaternion()
+    this.vel = new THREE.Vector3()
+    this.thr = this.rpm = this.burner = this.mach = 0
+    this.load = 1
 
     this._buildModel(scene)
   }
@@ -83,11 +97,33 @@ export class Glider {
   setSpec(spec) {
     if (spec === this.spec) return
     this.spec = spec
-    const scene = this.model.parent
-    scene.remove(this.model)
-    this.model = buildGliderModel(spec.look)
+    const scene = this.model.parent, old = this.model
+    for (const o of [old, old.userData.fx]) {
+      o?.removeFromParent()
+      o?.traverse(m => { m.geometry?.dispose(); m.material?.map?.dispose(); m.material?.dispose() })
+    }
+    this.model = buildModel(spec)
     this.model.position.copy(this.pos)
     scene.add(this.model)
+    this._wearFx()
+  }
+
+  /** Průhledné kusy letadla (kotouč vrtule, plamen) patří do jiné scény než model. */
+  _wearFx() {
+    const u = this.model.userData
+    if (u.fx) this.fxScene.add(u.fx)
+    this.smokes?.forEach(s => { s.mesh.visible = false; s.pts.length = 0 })
+    if (u.smoke && !this.smokes) this.smokes = [0, 1].map(() => new Smoke(this.fxScene))
+  }
+
+  /** Každý snímek letu: vrtule, plamen, podvozek a kouř. */
+  runFx(dt, camera, wind, agl) {
+    const u = this.model.userData, sp = this.spec
+    if (!sp.engine) return
+    u.run(this, dt, agl < 250 && this.v < sp.vStall * 1.9)
+    // závoďák kouří z výfuku, za stíhačkou se vysoko sráží pára
+    const on = sp.engine === 'prop' ? this.rpm > 0.35 : this.pos.y > 7500
+    u.smoke.forEach((p, i) => this.smokes[i].update(dt, this.model.localToWorld(_gn.copy(p)), on && !this.crashed, camera, wind, sp.engine === 'prop' ? 0.22 : 0.6))
   }
 
   reset(pos, heading) {
@@ -101,11 +137,8 @@ export class Glider {
     this._stallSink = 0
     this.crashed = false
     this.landed = false
-    if (this.model) {
-      this.model.position.copy(pos)
-      this.model.rotation.set(0, 0, 0)
-      this.model.rotateY(-heading)
-    }
+    if (this.spec.engine) ready(this)
+    if (this.model) this.syncModel()
   }
 
   /** @param input {pitch,roll} -1..1; lift = svislá rychlost vzduchu; wind = vektor větru
@@ -121,6 +154,12 @@ export class Glider {
    */
   update(dt, input, lift, wind, terrain) {
     if (this.crashed || this.landed) return
+    if (this.spec.engine) {
+      fly(this, dt, input, lift, wind)
+      this._ground(terrain, this.vel.y)
+      this.surf = input
+      return this.syncModel()
+    }
 
     const sp = this.spec
     // účinnost kormidel podle rychlosti (dynamický tlak)
@@ -172,16 +211,24 @@ export class Glider {
     this.pos.z += (-ch * this.v + wind.z) * dt
     this.pos.y += wAir * dt + zoom
 
-    // Dotyk se zemí. Plachtař, který nedoletí, sedá do pole — to není
-    // havárie, to je sport. Za přistání se počítá měkké dosednutí
-    // v rozumné rychlosti, s křídly skoro rovně a na rovné ploše.
+    this._ground(terrain, wAir + zoom / Math.max(dt, 1e-3)) // skutečná svislá rychlost (i z potlačení)
+
+    this.surf = input // výchylky kormidel pro model
+    this.syncModel()
+  }
+
+  /** Dotyk se zemí. Plachtař, který nedoletí, sedá do pole — to není
+   *  havárie, to je sport. Za přistání se počítá měkké dosednutí
+   *  v rozumné rychlosti, s křídly skoro rovně a na rovné ploše. */
+  _ground(terrain, vz) {
+    const sp = this.spec
     const ground = terrain.surfaceAt ? terrain.surfaceAt(this.pos.x, this.pos.z) : terrain.heightAt(this.pos.x, this.pos.z)
-    if (this.pos.y < ground + 1.2) {
-      this.pos.y = ground + 1.2
-      const vz = wAir + zoom / Math.max(dt, 1e-3) // skutečná svislá rychlost (i z potlačení)
+    const foot = sp.foot || 1.2
+    if (this.pos.y < ground + foot) {
+      this.pos.y = ground + foot
       const flat = terrain.normalAt ? terrain.normalAt(this.pos.x, this.pos.z, _gn).y > 0.985 : false
       const forest = terrain.coverAt ? terrain.coverAt(this.pos.x, this.pos.z) === 10 : false
-      if (flat && !forest && this.stalled <= 0 && vz > -3.4 && this.v < sp.vStall * 2.4 && Math.abs(this.bank) < 0.3) {
+      if (flat && !forest && this.stalled <= 0 && vz > (sp.engine ? -5 : -3.4) && this.v < sp.vStall * (sp.engine ? 1.8 : 2.4) && Math.abs(this.bank) < 0.3) {
         this.landed = true
         this.touchdown = { vz, v: this.v }
       } else this.crashed = true
@@ -189,9 +236,6 @@ export class Glider {
 
     // koruny stromů a střechy (v testech bez grafiky nejsou)
     if (!this.landed && terrain.obstacleAt && this.pos.y < terrain.obstacleAt(this.pos.x, this.pos.z)) this.crashed = true
-
-    this.surf = input // výchylky kormidel pro model
-    this.syncModel()
   }
 
   /**
@@ -203,6 +247,11 @@ export class Glider {
    */
   syncModel() {
     this.model.position.copy(this.pos)
+    if (this.spec.engine) {
+      this.model.quaternion.copy(this.q); this.model.updateMatrixWorld()
+      const fx = this.model.userData.fx; fx.position.copy(this.pos); fx.quaternion.copy(this.q)
+      return
+    }
     this.model.rotation.set(0, 0, 0)
     this.model.rotateY(-this.heading)
     this.model.rotateX(-this.theta * 1.15 + (this.stalled > 0 ? 0.08 * Math.sin(performance.now() * 0.008) : 0))
@@ -210,13 +259,14 @@ export class Glider {
   }
 
   _buildModel(scene) {
-    this.model = buildGliderModel(this.spec.look)
+    this.model = buildModel(this.spec)
     scene.add(this.model)
   }
 
   /** Vlečky z konců křídel — viditelné při rychlém letu / utažené zatáčce. */
   initTrails(scene) {
-    this.trails = []
+    this.trails = []; this.fxScene = scene
+    this._wearFx()
     for (const side of [-1, 1]) {
       const N = 50
       const pos = new Float32Array(N * 3)
@@ -235,7 +285,7 @@ export class Glider {
 
   updateTrails() {
     if (!this.trails) return
-    const show = this.v > 36 || Math.abs(this.bank) > 0.72
+    const show = this.spec.engine ? this.load > (this.spec.engine === 'jet' ? 4 : 6) : this.v > 36 || Math.abs(this.bank) > 0.72 // motorovým až při přetížení
     for (const tr of this.trails) {
       tr.tip.copy(this.model.userData.tips[tr.side < 0 ? 0 : 1])
       this.model.localToWorld(tr.tip)

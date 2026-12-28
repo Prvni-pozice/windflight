@@ -93,5 +93,18 @@ test('výchozí stupeň roste s výkonem a neznámé cenu nepřecení', () => {
   assert.equal(at(0.1), 0); assert.equal(at(1e3), 3)
   let last = 0; for (let s = 1; s < 100; s *= 1.3) { assert.ok(at(s) >= last); last = at(s) }
 })
+{
+  const box = {}; globalThis.localStorage = { getItem: k => box[k] ?? null, setItem: (k, v) => { box[k] = v }, removeItem: k => { delete box[k] } }
+  const settings = await import('../src/settings.js'), { afterCrash } = await import('../src/rescue.js'), order = ['low', 'med', 'high', 'ultra']
+  test('hra zavřená normálně nic nemění', () => { assert.equal(afterCrash(order, 'dnes'), null); assert.equal(settings.get('auto'), undefined) })
+  test('po pádu začne o stupeň níž a výš ten den nejde', () => {
+    box['windflight-bezi'] = 'high'; assert.equal(afterCrash(order, 'dnes'), 'high')
+    assert.deepEqual(settings.get('auto'), { level: 'med', scale: 1, cap: 1, day: 'dnes' }); assert.equal(box['windflight-bezi'], undefined)
+    box['windflight-bezi'] = 'low'; afterCrash(order, 'dnes'); assert.equal(settings.get('auto').level, 'low')
+  })
+  test('kvalitu, kterou si hráč vybral sám, pád nezmění', () => {
+    settings.set('quality', 'ultra'); settings.set('auto', undefined); box['windflight-bezi'] = 'ultra'; afterCrash(order, 'dnes'); assert.equal(settings.get('auto'), undefined)
+  })
+}
 
 console.log(`OK — plynulost (${n} testů)`)

@@ -5,7 +5,7 @@
 // Záznam: 4 vzorky za sekundu × 5 čísel (x, y, z, kurz, náklon) v Uint16,
 // přenáší se jako base64 (tříminutový sprint ≈ 10 kB).
 import * as THREE from 'three'
-import { buildGliderModel } from './glider.js'
+import { GLIDERS, buildModel } from './glider.js'
 
 export const GHOST_STEP_MS = 250
 const MAX_SAMPLES = 4 * 60 * 45 // 45 minut — delší let se prostě dozáznamenávat nebude
@@ -69,15 +69,24 @@ export function ghostStateAt(arr, ms, out = {}) {
 
 export class GhostPlayer {
   constructor(scene) {
-    this.model = buildGliderModel({ body: 0xbfe2ff, accent: 0x4aa3e8, ghost: true })
-    this.model.visible = false
-    scene.add(this.model)
+    this.scene = scene
+    this._wear(GLIDERS.standard)
     this.data = null
     this.label = ''
   }
 
-  /** @param data Uint16Array záznamu nebo null (bez ducha) */
-  set(data, label = '') {
+  /** Duch letí v témže druhu letadla jako záznam: větroň, nebo motorové. */
+  _wear(spec) {
+    if (this.model) { this.scene.remove(this.model); this.model.traverse(m => { m.geometry?.dispose(); m.material?.dispose() }) }
+    this.spec = spec
+    this.model = buildModel({ ...spec, look: { type: spec.look.type, body: 0xbfe2ff, accent: 0x4aa3e8, ghost: true } })
+    this.model.visible = false
+    this.scene.add(this.model)
+  }
+
+  /** @param data Uint16Array záznamu nebo null (bez ducha), spec = motorové letadlo, ve kterém záznam vznikl */
+  set(data, label = '', spec = GLIDERS.standard) {
+    if (data && spec !== this.spec) this._wear(spec)
     this.data = data
     this.label = label
     this.model.visible = false

@@ -64,6 +64,12 @@ a znovu načíst stránku (`switchRegion` v `src/regions.js`); odkazem jde
 - **🪝 Start navijákem**: volný let nad Českem začíná na zemi, lano tě za
   22 s vytáhne do 380 m.
 - **České kluzáky**: L-13 Blaník, VT-116 Orlík, VSO-10 Gradient, závodní 18 m.
+- **S motorem** (28. 12. 2026): závodní **Edge 540** (420 km/h, přemety,
+  výkrut za vteřinu) a stíhačka **F-15** (u země Mach 1,3, v 11 km Mach 2,2;
+  zvuk překoná jen s forsáží). Volné hned, bez navijáku. Každé má vlastní
+  rekordy a duchy na tratích, do žebříčku, výzev a odznaků za plachtění se
+  nepočítají. Krajina je jen do 100 km, proto se 30 km za hranicí mapy
+  letadlo samo otočí zpátky.
 - **Odkazy s náhledem**: výzva `/v/<id>` a obec `/o/<id>` vedou přes
   `api/share.js` — stránka s titulkem a obrázkem pro Facebook / WhatsApp,
   která hned přesměruje do hry. Náhledem výzvy je výsledková karta ze hry.
@@ -152,11 +158,18 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
   v širokém okolí (`cityshadow.js`; mapa se překreslí jen po kusu cesty).
 - **Větroně** (`glider-model.js`): pět typů z profilů, kormidla se hýbou
   podle řízení, v kabině živé budíky.
-- **Kvalita** (`levels.js`): nízká / střední / vysoká / nejvyšší. Sama se
-  volí podle zařízení a plynulosti (`pace.js`): nejdřív ubere ostrost, pak
-  stupeň; telefon s rezervou se naopak zaostří a příště zkusí střední. Každý
-  krok si ověří — když rozmazání nezrychlí (úsporný režim iPhonu má strop
-  30 snímků/s), vrátí ho. Po přepnutí stupně se vždy začíná na plné ostrosti.
+- **Motorová letadla** (`plane-model.js`, `plane-fx.js`): Edge 540 a F-15
+  ze stejné stavebnice jako větroně (`model-kit.js`), bez cizích značek.
+  Kotouč vrtule, kouř, plamen forsáže a oblak u rychlosti zvuku.
+- **Kvalita** (`levels.js`): nízká / střední / vysoká / nejvyšší. Při prvním
+  spuštění ji vybere krátká zkouška grafiky (`probe.js`), dál ji hlídá
+  `pace.js`: za letu jen ubírá (nejdřív ostrost, pak stupeň), přidává v menu
+  a v pauze. Co se naučil, platí i příště; strop, nad kterým to nešlo, jen do
+  druhého dne. Telefon končí na vysoké, počítač na nejvyšší. Každý krok si
+  ověří — když rozmazání nezrychlí (úsporný režim iPhonu má strop
+  30 snímků/s), vrátí ho.
+- **Pojistky** (`src/rescue.js`): když stránka spadne na paměť, příště začne
+  o stupeň níž; když telefon vezme hře grafiku, načte se sama znovu.
 - **Celá obrazovka** (`fullscreen.js`): počítač, Android a iPad tlačítkem ⛶.
   Safari na iPhonu to stránkám nedovolí → na šířku se lišta schová přejetím
   prstu nahoru (proto je tam dokument vyšší než displej), úplně bez lišt je
@@ -219,6 +232,9 @@ připojeného úložiště se nepočítá nic.
 ## Ovládání
 - Desktop: šipky (**↓ přitáhnout = stoupat**, ↑ potlačit) NEBO tažení myší
   (knipl) nebo gamepad, R restart, TAB minimapa, ESC pauza, C kokpit, L léto/zima.
+- Motorová letadla: plyn **W / S**, na ovladači spouště, na mobilu páka vpravo.
+  Klávesy otáčejí letadlem, výchylka telefonu nebo prstu znamená náklon a teprve
+  nadoraz je z ní výkrut. S kniplem v klidu letadlo drží sklon dráhy.
 - Mobil: **náklon telefonu** (dvojklep = rekalibrace) nebo **knipl prstem** —
   přepíná se za letu tlačítkem vpravo dole, stejně jako směr výšky (⇅),
   pohled (👁) a pauza (⏸). Dvouprstý tap = minimapa.
@@ -252,6 +268,11 @@ připojeného úložiště se nepočítá nic.
 Polára (L/D ~42, min. opadání 0,58 m/s), výměna energie rychlost↔výška,
 zatáčení náklonem (opadání roste), přetažení pod ~60 km/h, snos větrem.
 
+Motorová letadla (`src/planes.js`) potřebují přemet a výkrut, proto mají
+polohu jako kvaternion a rychlost jako vektor: tah po nose, odpor po dráze,
+vztlak podle úhlu náběhu nejvýš tolik, kolik křídlo při dané rychlosti
+a hustotě vzduchu unese. U F-15 má odpor hrb kolem rychlosti zvuku.
+
 ## Stack a data
 - Vite + Three.js, WebAudio (vario + šum větru). Port dev serveru **5189** (verze 1: 5185).
 - Terén: `scripts/fetch_terrain.mjs` (Copernicus GLO-30 z AWS Open Data →
@@ -282,7 +303,8 @@ hledání obcí, sněhová čára, přistání do pole, poláry kluzáků
 (`tests/world.test.mjs`) a detail kolem kluzáku — míchání jemného reliéfu
 s hrubou sítí, rozklad budov z dlaždic, převod na Mercator, počítadla
 (`tests/detail.test.mjs`), domy: geometrie, kresby a čtení střech a zdí ze
-snímku (`tests/houses.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
+snímku (`tests/houses.test.mjs`), plynulost a pojistky (`tests/pace.test.mjs`)
+a motorová letadla: výkony, obratnost, přetažení, přistání (`tests/planes.test.mjs`). Stub prohlížeče, žádné závislosti navíc.
 
 `npm run test:fly` — **doletitelnost**: jednoduchý AI pilot letí každou trať
 každé oblasti nad reálným kódem hry (terén + pole termik + fyzika + brány),

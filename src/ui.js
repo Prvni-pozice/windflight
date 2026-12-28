@@ -2,11 +2,11 @@
 // HUD (čas, rychlost, výška, variometr, brány). Jména jen přes textContent.
 import { fetchBoard, fetchObce, submitScore, requestSession, getSavedName, saveName } from './leaderboard.js'
 import { REGIONS, regionById, placeRegion } from './regions.js'
-import { GLIDERS } from './glider.js'
+import { GLIDERS, AIRCRAFT } from './glider.js'
 import { IMAGERY } from './geo.js'
 import { loadPlaces, searchPlaces, nearestPlace, distKm, MARK_ICON } from './places.js'
 import {
-  BADGES, GLIDER_UNLOCK, profile, rankName, gliderUnlocked, selectedGlider, getBest, streakNow, dailyDoneToday,
+  BADGES, GLIDER_UNLOCK, profile, rankName, gliderUnlocked, selectedGlider, getBest, bestKey, streakNow, dailyDoneToday,
   hasStamp, stampCount,
 } from './profile.js'
 
@@ -229,13 +229,15 @@ export class UI {
   _refreshGliders() {
     const sel = $('glider-sel')
     sel.replaceChildren()
-    for (const g of Object.values(GLIDERS)) {
+    const group = label => { const g = document.createElement('optgroup'); g.label = label; sel.appendChild(g); return g }
+    const plain = group('Větroně'), motor = group('S motorem')
+    for (const g of Object.values(AIRCRAFT)) {
       const o = document.createElement('option')
       const open = gliderUnlocked(g.id)
       o.value = g.id
       o.disabled = !open
       o.textContent = open ? `✈ ${g.name} — ${g.note}` : `🔒 ${g.name} (${GLIDER_UNLOCK[g.id].hint})`
-      sel.appendChild(o)
+      ;(g.engine ? motor : plain).appendChild(o)
     }
     sel.value = selectedGlider()
   }
@@ -274,7 +276,7 @@ export class UI {
       const type = card.dataset.task
       const t = this.tasks[type]
       if (!t) continue
-      const best = getBest(t.key)
+      const best = getBest(bestKey(t.key))
       let txt = best ? `rekord ${formatTime(best.ms)}` : ''
       if (type === 'daily') {
         const n = streakNow(this.today)
@@ -299,7 +301,7 @@ export class UI {
 
   showPilot() {
     const p = profile()
-    $('pilot-rank').textContent = `${rankName()} · letů ${p.flights} · dokončených tratí ${p.finishes}` +
+    $('pilot-rank').textContent = `${rankName()} · letů ${p.flights}${p.motor ? ` + ${p.motor} s motorem` : ''} · dokončených tratí ${p.finishes}` +
       (p.freeBest ? ` · body za odvahu ${p.freeBest}` : '')
     const list = $('badge-list')
     list.replaceChildren()
@@ -696,10 +698,10 @@ export class UI {
     const items = [
       ['Nejvyšší bod', `${Math.round(stats.maxAlt)} m`],
       ['Převýšení', `${Math.round(stats.gain)} m`],
-      ['Nejlepší stoupák', `${stats.maxClimb > 0 ? '+' : ''}${stats.maxClimb.toFixed(1)} m/s`],
+      stats.motor ? ['Nejvyšší přetížení', `${stats.maxG.toFixed(1)} g`] : ['Nejlepší stoupák', `${stats.maxClimb > 0 ? '+' : ''}${stats.maxClimb.toFixed(1)} m/s`],
       ['Nejvyšší rychlost', `${Math.round(stats.maxSpeed)} km/h`],
       ['Uletěno', `${(stats.distM / 1000).toFixed(1)} km`],
-      ['Vykroužených stoupáků', String(stats.thermals)],
+      stats.motor ? ['Nejvyšší Mach', stats.maxMach.toFixed(2)] : ['Vykroužených stoupáků', String(stats.thermals)],
     ]
     for (const [label, value] of items) {
       const cell = document.createElement('div')
@@ -909,7 +911,8 @@ export class UI {
   }
 
   /** @returns true, když se tentokrát přepsala i čísla (viz _hudDue) */
-  updateHud({ ms, speedKmh, altM, aglM, vario, stalled, slow, headingDeg, windDirDeg, stfKmh, climbKmh, vMaxKmh }) {
+  updateHud({ ms, speedKmh, altM, aglM, vario, stalled, slow, headingDeg, windDirDeg, stfKmh, climbKmh, vMaxKmh, motor }) {
+    if (motor) $('thr-fill').style.transform = `scaleY(${motor.thr.toFixed(3)})`
     const needle = $('vario-needle')
     needle.style.transform = `translateY(${-Math.max(-5, Math.min(5, vario)) * 9}px)`
     $('stall-warn').classList.toggle('show', stalled || slow)
@@ -926,6 +929,12 @@ export class UI {
     // šipka: KAM vítr fouká, v souřadnicích obrazovky (nahoře = můj kurz)
     const rel = (windDirDeg + 180) - headingDeg
     $('wind-arrow').style.transform = `rotate(${rel.toFixed(1)}deg)`
+    if (motor) { // místo doporučené rychlosti Mach (stíhačka), nebo přetížení (závoďák)
+      put($('hud-stf-l'), motor.jet ? 'MACH' : 'G'); put($('hud-stf'), motor.jet ? motor.mach.toFixed(2) : motor.load.toFixed(1))
+      put($('thr-val'), String(Math.round(motor.thr * 100))); put($('thr-l'), motor.burner > 0 ? 'FORSÁŽ' : 'PLYN'); $('throttle').classList.toggle('ab', motor.burner > 0)
+      return true
+    }
+    put($('hud-stf-l'), 'LEŤ')
     // speed-to-fly: ve stoupání zpomal k minimálnímu opadání, v klesáku utíkej
     const stf = vario > 0.4 ? Math.round(climbKmh / 5) * 5 : Math.round(Math.min(vMaxKmh - 30, stfKmh) / 5) * 5
     put($('hud-stf'), String(stf))

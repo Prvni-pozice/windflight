@@ -7,7 +7,7 @@ import * as THREE from 'three'
 import { Terrain } from './terrain.js'
 import { loadWeather, deriveConditions, sunPosition, sunDirVector, applyUrlOverrides, seasonDate, SEASONS } from './weather.js'
 import { LiftField } from './lift.js'
-import { Glider, GLIDERS, polarSink } from './glider.js'
+import { Glider, AIRCRAFT, polarSink } from './glider.js'
 import { Gates } from './gates.js'
 import { Vario } from './vario.js'
 import { FlightControls } from './controls.js'
@@ -28,11 +28,12 @@ import { skyFiles } from './gfx/sky.js'
 import { LEVELS, ORDER } from './gfx/levels.js'
 import { Pace, startAt } from './gfx/pace.js'
 import { probe } from './gfx/probe.js'
+import { afterCrash, guard } from './rescue.js'
 import { initFullscreen } from './fullscreen.js'
 import { track, trackVisit, once, fpsBucket } from './stats.js'
 import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
 import {
-  profile, recordFlight, getBest, setBest, pruneDaily, selectedGlider, selectGlider, addStamp, stampCount,
+  profile, recordFlight, getBest, setBest, bestKey, pruneDaily, selectedGlider, selectGlider, addStamp, stampCount,
 } from './profile.js'
 import { uploadGhost, fetchGhost, getSavedName } from './leaderboard.js'
 import { buildCard, shareChallenge } from './share.js'
@@ -69,7 +70,7 @@ class Game {
 
     this.controls = new FlightControls()
     this.vario = new Vario()
-    this.glider = new Glider(world.scene, GLIDERS[selectedGlider()])
+    this.glider = new Glider(world.scene, AIRCRAFT[selectedGlider()])
     this.glider.initTrails(world.fxScene)
     this.recorder = new GhostRecorder()
     this.ghost = new GhostPlayer(world.fxScene)
@@ -113,7 +114,9 @@ class Game {
       onTask: type => { this._setTask(type); settings.set('task', type) },
       onRegion: r => switchRegion(r),
       onGlider: id => {
-        if (selectGlider(id)) this.glider.setSpec(GLIDERS[id])
+        if (selectGlider(id)) this.glider.setSpec(AIRCRAFT[id])
+        this._motorUi()
+        this.ui.refreshMenu() // rekordy na kartách má každé letadlo svoje
         this._spawn()
       },
       onShare: () => this._share(),
@@ -162,6 +165,8 @@ class Game {
     }
     this.camMode = settings.get('camera') === 'cockpit' ? 'cockpit' : 'chase'
     this._applyCamMode()
+    this.controls.bindThrottle(document.getElementById('throttle'))
+    this._motorUi()
     this.ui.onViewToggle = () => this._toggleView()
     addEventListener('keydown', e => { if (e.code === 'KeyC') this._toggleView(); if (e.code === 'KeyL' && !e.repeat) this._setSeason() })
     this.ui.onInvertToggle = () => {
@@ -336,6 +341,12 @@ class Game {
     if (this.glider) this._spawn()
   }
 
+  /** Přístroje podle letadla: větroň variometr, motorové páku plynu. */
+  _motorUi() {
+    const e = this.glider.spec.engine
+    document.body.classList.toggle('motor', !!e); document.body.classList.toggle('jet', e === 'jet')
+  }
+
   _spawn() {
     const s = this.task.start
     this.glider.reset(new THREE.Vector3(s.x, s.alt, s.z), s.heading)
@@ -359,7 +370,9 @@ class Game {
     this.paused = false
     this._resumeT = 0
     this.runMs = 0 // čas letu se sčítá z kroků simulace → pauza se nepočítá
-    this.stats = { maxAlt: 0, maxClimb: 0, maxSpeed: 0, distM: 0, thermals: 0, gain: 0 }
+    const motor = this.glider.spec.engine
+    this.stats = { maxAlt: 0, maxClimb: 0, maxSpeed: 0, distM: 0, thermals: 0, gain: 0, motor, maxG: 1, maxMach: 0 }
+    this._sonic = this._out = 0; this._turnBack = false; this.controls.lever = null
     this._minAlt = this.glider.pos.y
     this._climbRun = 0
     this._climbCounted = false
@@ -367,13 +380,14 @@ class Game {
     this.recorder.reset()
     this.prox = { score: 0, pot: 0, lowT: 0, highT: 0 }
     // nováčkovi první tři lety napovídáme, co má dělat
-    this.coach = (this.runMode === 'race' && profile().flights < 3) ? { step: 0, t: 0 } : null
+    this.coach = (!motor && this.runMode === 'race' && profile().flights < 3) ? { step: 0, t: 0 } : null
     this._pickRival()
     this.ui.beginRun()
     this.ui.showFlying(this.isTouch, this.runMode)
     // volný let nad Českem začíná na zemi: naviják tě vytáhne z domovského pole
     this.launch = null
-    if (this.runMode === 'free' && this.region.source === 'online') {
+    if (motor) this.ui.toast(`${this.isTouch ? 'Plyn je páka vpravo' : 'Plyn: W přidat, S ubrat'}${motor === 'jet' ? ' · nad 86 % hoří forsáž' : ''}`, 4200)
+    if (!motor && this.runMode === 'free' && this.region.source === 'online') {
       const home = this.task.gates[this.task.gates.length - 1]
       const f = this._field || { x: home.x, z: home.z, heading: this.task.start.heading }
       this.launch = { t: 0, s: 0, x: f.x, z: f.z, hd: f.heading }
@@ -389,16 +403,16 @@ class Game {
   _pickRival() {
     this.rival = null
     if (this.runMode === 'race') {
-      const c = this.challenge
-      if (c && c.taskKey === this.task.key) {
+      const c = this.challenge, spec = this.glider.spec
+      if (c && c.taskKey === this.task.key && !spec.engine) {
         this.rival = { data: c.data, splits: c.splits || [], ms: c.ms, label: c.name, isChallenge: true }
       } else {
-        const best = getBest(this.task.key)
+        const best = getBest(bestKey(this.task.key))
         const data = best && best.ghost && decodeGhost(best.ghost)
         if (best) this.rival = { data, splits: best.splits || [], ms: best.ms, label: 'tvůj rekord' }
       }
     }
-    this.ghost.set(this.rival && this.rival.data, this.rival ? this.rival.label : '')
+    this.ghost.set(this.rival && this.rival.data, this.rival ? this.rival.label : '', this.glider.spec.engine ? this.glider.spec : undefined)
   }
 
   /**
@@ -530,7 +544,7 @@ class Game {
     if (agl < 100) {
       p.lowT += dt
       p.highT = 0
-      p.pot += 40 * (1 - agl / 100) * (g.v / 30) * this._proxMult() * dt
+      p.pot += 40 * (1 - agl / 100) * (g.v / (g.spec.engine ? g.spec.vCruise : 30)) * this._proxMult() * dt
     } else {
       p.highT += dt
       if (p.highT > 2 && p.pot > 0) {
@@ -607,9 +621,9 @@ class Game {
     s.maxSpeed = Math.max(s.maxSpeed, g.v * 3.6)
     s.maxClimb = Math.max(s.maxClimb, this._varioAvg ?? 0)
     // dráha nad zemí (i s driftem po větru) — to hráč reálně uletěl
-    const vx = Math.sin(g.heading) * g.v + this.cond.windVec.x
-    const vz = -Math.cos(g.heading) * g.v + this.cond.windVec.z
+    const { x: vx, z: vz } = this._overGround()
     s.distM += Math.hypot(vx, vz) * dt
+    if (s.motor) { s.maxG = Math.max(s.maxG, g.load); s.maxMach = Math.max(s.maxMach, g.mach); return }
     // termika se počítá až jako souvislé stoupání přes 6 s (ne každý poryv)
     if (g.vario > 0.8) {
       this._climbRun += dt
@@ -618,6 +632,36 @@ class Game {
       this._climbRun = 0
       this._climbCounted = false
     }
+  }
+
+  /** Vodorovná rychlost nad zemí i s větrem (m/s). */
+  _overGround() {
+    const g = this.glider, w = this.cond.windVec
+    if (g.spec.engine) return _vel.set(g.vel.x + w.x, 0, g.vel.z + w.z)
+    return _vel.set(Math.sin(g.heading) * g.v + w.x, 0, -Math.cos(g.heading) * g.v + w.z)
+  }
+
+  /**
+   * Motorové letadlo: plyn, rychlost zvuku a konec světa. Krajina je i za hranicí
+   * mapy (hrubší), ale ne donekonečna — 30 km za ní se letadlo samo otočí zpátky.
+   */
+  _flyMotor(dt, thr, input) {
+    const g = this.glider, c = this.controls, t = this.terrain, p = g.pos
+    if (c.lever != null) { g.thr = c.lever; c.lever = null }
+    g.thr = Math.max(0, Math.min(1, g.thr + thr * dt * 0.6))
+    if (g.mach >= 1 && this._sonic !== 1) {
+      if (!this._sonic) this.ui.toast('💥 Mach 1 — jsi rychlejší než zvuk', 3000)
+      this._sonic = 1; this.vario.boom()
+      if (navigator.vibrate) navigator.vibrate([60, 40, 120])
+    } else if (g.mach < 0.96 && this._sonic === 1) this._sonic = 2 // příště zaduní znovu
+    const cx = t.sizeX / 2, cz = t.sizeZ / 2, out = Math.max(Math.abs(p.x - cx) - cx, Math.abs(p.z - cz) - cz)
+    if (out > 0 && !this._out) { this._out = 1; this.ui.toast('🗺 Za hranicí mapy je krajina už jen zhruba', 3000) }
+    let off = Math.atan2(cx - p.x, p.z - cz) - g.heading; off = Math.atan2(Math.sin(off), Math.cos(off))
+    if (out > 30000 && !this._turnBack) { this._turnBack = true; this.ui.toast('↩ Dál už krajina není, letadlo se samo otáčí zpět', 4200) }
+    if (!this._turnBack) return input
+    if (Math.abs(off) < 0.3) { this._turnBack = false; return input }
+    const climb = g.vel.y / g.v
+    return { hold: false, roll: Math.max(-1, Math.min(1, (Math.max(-1.25, Math.min(1.25, off * 2)) - g.bank) * 0.8)), pitch: Math.abs(climb) > 0.12 ? Math.max(-0.6, Math.min(0.6, climb * 1.5)) * Math.sign(Math.cos(g.bank)) : 0 }
   }
 
   /** Výšky se zpřesnily → popisky míst posadit na nový povrch. */
@@ -681,7 +725,7 @@ class Game {
     settings.set('camera', this.camMode)
     this._applyCamMode()
     this.ui.setViewUi(this.camMode)
-    this.ui.toast(this.camMode === 'cockpit' ? '👁 Pohled z kokpitu' : '🎥 Pohled za kluzákem')
+    this.ui.toast(this.camMode === 'cockpit' ? '👁 Pohled z kokpitu' : '🎥 Pohled zvenku')
   }
 
   _applyCamMode() {
@@ -709,7 +753,7 @@ class Game {
       type: this.runMode === 'free' ? 'free' : this.task.type,
       online: this.region.source === 'online',
       finished, scoring: this.scoring, ms: this.runMs, stats: this.stats,
-      prox: this.prox.score, today: this.today,
+      prox: this.prox.score, today: this.today, motor: !!this.glider.spec.engine,
     })
   }
 
@@ -720,11 +764,11 @@ class Game {
     this.vario.silence() // fanfáru brány to neutne, jede po vlastních uzlech
     // čas v okamžiku průletu cílem — runMs tenhle krok ještě o snímek poskočí
     const task = this.task, ms = this.finalMs = this.runMs
-    const best = getBest(task.key)
+    const plane = this.glider.spec.engine && this.glider.spec.name, key = bestKey(task.key), best = getBest(key)
     const isRecord = this.scoring && (!best || ms < best.ms)
     this._lastGhost = this.scoring ? this.recorder.encode() : null
     if (isRecord) {
-      setBest(task.key, { ms: Math.round(ms), splits: this.splits.map(Math.round), ghost: this._lastGhost, date: this.today })
+      setBest(key, { ms: Math.round(ms), splits: this.splits.map(Math.round), ghost: this._lastGhost, date: this.today })
     }
     let rivalText = ''
     const r = this.rival
@@ -736,10 +780,11 @@ class Game {
         : `👻 Proti svému rekordu ${formatDelta(d)}`
     }
     const boardNote = !this.scoring ? 'Let pokračoval od brány — mimo žebříček.'
+      : plane ? `${plane}: vlastní rekord se počítá zvlášť, žebříček je pro větroně.`
       : (!task.boardKey ? 'Výzva z jiného dne — mimo dnešní žebříček.' : null)
     this.ui.showWin({
       ms, task, stats: this.stats, isRecord, rivalText, boardNote,
-      newBadges: this._record(true), canShare: this.scoring,
+      newBadges: this._record(true), canShare: this.scoring && !plane,
     })
     this._shotPending = true // snímek pro výsledkovou kartu se vezme po vykreslení
   }
@@ -764,7 +809,8 @@ class Game {
     this.ui.showCrash({
       gatesDone: this.gates.current, gateTotal: free ? 0 : this.gates.total,
       tip: wasStall ? 'Přetažení u země — hlídej rychlost, ať nesvítí varování.'
-        : 'Náraz do terénu — přes hřebeny si vytoč výšku v termice.',
+        : this.glider.spec.engine ? 'Náraz do země — rozjeté letadlo potřebuje na vybrání stovky metrů, přitáhni dřív.'
+          : 'Náraz do terénu — přes hřebeny si vytoč výšku v termice.',
       canContinue: !free && this.gates.current > 0,
       proxText, newBadges: this._record(false),
     })
@@ -782,6 +828,8 @@ class Game {
     this.vario.silence()
     this.ghost.hide()
     this.vario.touchdown()
+    const motor = this.glider.spec.engine
+    if (motor) { this.glider.rpm = 0.2; this.glider.burner = 0 }
     const free = this.runMode === 'free'
     const p = this.glider.pos
     // bezpečné přistání rozehrané body za odvahu připíše (náraz je maže)
@@ -796,9 +844,9 @@ class Game {
     const miss = !free && g ? ` Do brány „${g.name}“ chybělo ${(Math.hypot(g.x - p.x, g.z - p.z) / 1000).toFixed(1)} km.` : ''
     const sc = Math.round(this.prox.score)
     this.ui.showCrash({
-      title: '🌾 Přistání do pole',
+      title: motor ? '🛬 Přistání' : '🌾 Přistání do pole',
       gatesDone: this.gates.current, gateTotal: free ? 0 : this.gates.total,
-      tip: `Čisté dosednutí${where}.${miss} Vozík pro tebe už jede. 🚜`,
+      tip: `Čisté dosednutí${where}.${miss}${motor ? '' : ' Vozík pro tebe už jede. 🚜'}`,
       canContinue: !free && this.gates.current > 0,
       proxText: free && sc ? `🦅 Body za odvahu: ${sc}` : '',
       newBadges: this._record(false, true),
@@ -878,7 +926,9 @@ class Game {
       const pitchIn = (this.isTouch && this.controls.mode === 'tilt') ? Math.max(-0.8, raw.pitch) : raw.pitch
       this._inSm.pitch += (pitchIn - this._inSm.pitch) * k
       this._inSm.roll += (raw.roll - this._inSm.roll) * k
-      const input = this._inSm
+      const motor = this.glider.spec.engine
+      this._inSm.hold = raw.hold
+      const input = motor ? this._flyMotor(dt, raw.thr, this._inSm) : this._inSm
       const lift = this.lift.liftAt(this.glider.pos)
       if (this.launch) this._updateLaunch(dt)
       else this.glider.update(dt, input, lift, this.cond.windVec, this.terrain)
@@ -935,14 +985,16 @@ class Game {
         aglM: this.glider.pos.y - this.terrain.surfaceAt(this.glider.pos.x, this.glider.pos.z),
         vario: this.glider.vario + 0, // m/s
         stalled: this.glider.stalled > 0,
-        slow: !this.launch && this.glider.v < sp.vStall + 2.5, // rozjezd na laně není přetažení
+        slow: !this.launch && this.glider.v < sp.vStall + 2.5 && Math.abs(this.glider.theta) < 0.8, // rozjezd na laně ani svíčka není přetažení
+        motor: motor && { jet: motor === 'jet', thr: this.glider.thr, burner: this.glider.burner, mach: this.glider.mach, load: this.glider.load },
         headingDeg: this.glider.heading * 180 / Math.PI,
         windDirDeg: this.weather.windDirDeg,
         stfKmh: (sp.vTrim + Math.max(0, -(this.glider.vario + 0.6)) * 3.6) * 3.6,
         climbKmh: sp.vMinSink * 3.6, vMaxKmh: sp.vMax * 3.6,
       })
-      this.vario.update(this.glider.vario, dt)
-      this.vario.updateWind(this.glider.v, this.glider.stalled > 0)
+      this.vario.update(motor ? 0 : this.glider.vario, dt)
+      this.vario.updateWind(motor ? Math.min(46, 12 + this.glider.v / sp.vCruise * 14) : this.glider.v, this.glider.stalled > 0)
+      if (motor && this.state === 'flying') this.vario.engine({ jet: motor === 'jet', rpm: this.glider.rpm, burner: this.glider.burner })
       this._updateGateMarker(slowly)
       this._updateThermalMarker(slowly)
       if (slowly) this.ui.updateMinimap(this.glider.pos, this.glider.heading, this.gates.current,
@@ -970,13 +1022,15 @@ class Game {
       if (this.bonfires) this.bonfires.update(dt)
       this.spray.update(dt, this.glider, this.terrain, innerHeight)
       this.glider.updateTrails()
+      this.glider.runFx(dt, this.camera, this.cond.windVec, this.state === 'menu' ? 999 : this.glider.pos.y - this.terrain.surfaceAt(this.glider.pos.x, this.glider.pos.z))
     }
     this.gates.update(this._worldT ?? t)
     this._updateCamera(dt)
 
     // zorné pole dýchá s rychlostí (pocit svištění); v kabině je nos těsně před okem
     const cam = this.camera, inside = this.state !== 'menu' && this.camMode === 'cockpit'
-    const fovT = (inside ? 66 : 57) + Math.min(16, Math.max(0, (this.glider.v - 24) * 0.45)), near = inside ? 0.09 : 1
+    const wide = this.glider.spec.engine ? 14 * Math.min(1.3, this.glider.v / this.glider.spec.vMax) : Math.min(16, Math.max(0, (this.glider.v - 24) * 0.45))
+    const fovT = (inside ? 66 : 57) + wide, near = inside ? 0.09 : 1
     if (Math.abs(cam.fov - fovT) > 0.1 || cam.near !== near) {
       cam.fov = cam.near !== near ? fovT : cam.fov + (fovT - cam.fov) * Math.min(1, dt * 2.5)
       cam.near = near
@@ -999,7 +1053,9 @@ class Game {
 
     // detail se drží kolem kluzáku; v menu kolem místa, na které se dívá kamera
     const focus = this.state === 'menu' ? this._menuCam.look : g.pos
-    this.world.update(dt, this._worldT ?? t, focus, this.lift.clouds, this.atmo.rainCells.map(c => c.userData.cloud))
+    // rychlé letadlo si říká o krajinu, nad kterou bude za dvě vteřiny
+    const ahead = g.spec.engine && this.state !== 'menu' ? _ahead.copy(g.vel).multiplyScalar(2).add(g.pos) : focus
+    this.world.update(dt, this._worldT ?? t, ahead, this.lift.clouds, this.atmo.rainCells.map(c => c.userData.cloud), this.state === 'flying' && g.v > 140)
     this.world.sky.setThermals(this._shimmerCols(), this._worldT ?? t)
     this.world.render(dt, focus)
     if (this._shotPending) { this._shotPending = false; this._shareId = null; this._takeShot() }
@@ -1029,6 +1085,7 @@ class Game {
       this.camera.quaternion.copy(g.model.quaternion)
       return
     }
+    if (g.spec.engine) return this._chase(dt)
     // chase kamera za kluzákem, jemně zpožděná, výš při pohledu do údolí
     const back = (15 + g.v * 0.14) * (this._camZoom || 1)
     const sh = Math.sin(g.heading), ch = Math.cos(g.heading)
@@ -1044,6 +1101,26 @@ class Game {
     _lookTarget.set(g.pos.x + sh * 60, g.pos.y - 2, g.pos.z - ch * 60)
     this.camera.lookAt(_lookTarget)
     this.camera.rotation.z += -g.bank * 0.35 // náklon horizontu v zatáčce
+  }
+
+  /**
+   * Kamera za motorovým letadlem. Při přemetu a výkrutu nejde koukat podle kurzu
+   * (nad hlavou by se otočil o půl kruhu), proto si drží vlastní směr a „nahoře“:
+   * směr dobíhá nos letadla, „nahoře“ je něco mezi oblohou a hřbetem letadla.
+   * Poloha se nezpožďuje, jinak by stíhačka kameře ujela o sto metrů.
+   */
+  _chase(dt) {
+    const g = this.glider, C = this._chaseCam ??= { f: new THREE.Vector3(), u: new THREE.Vector3(), at: -9 }, jet = g.spec.engine === 'jet'
+    _f.set(0, 0, -1).applyQuaternion(g.q); _u.set(0, 1, 0).applyQuaternion(g.q)
+    if (dt >= 1 || C.f.dot(_f) < -0.5 || !C.f.lengthSq()) { C.f.copy(_f); C.u.set(0, 1, 0) }
+    C.f.lerp(_f, Math.min(1, dt * 5)).normalize()
+    C.u.addScaledVector(_u, dt * 1.8).addScaledVector(Y, dt * 2.6 * (1 - Math.abs(_f.y)))
+    C.u.addScaledVector(C.f, -C.u.dot(C.f)).normalize()
+    const back = ((jet ? 27 : 10.5) + 5 * Math.min(1.5, g.v / g.spec.vMax)) * (this._camZoom || 1), cam = this.camera
+    cam.position.copy(g.pos).addScaledVector(C.f, -back).addScaledVector(C.u, back * 0.24)
+    const floor = this.terrain.surfaceAt(cam.position.x, cam.position.z) + 1.6
+    if (cam.position.y < floor) cam.position.y = floor
+    cam.up.copy(C.u); cam.lookAt(_lookTarget.copy(g.pos).addScaledVector(C.f, back * 2.5)); cam.up.set(0, 1, 0)
   }
 
   /**
@@ -1105,12 +1182,10 @@ class Game {
    * v zatáčce svah minu, ale radši varovat dřív než později.
    */
   _terrainAlert() {
-    const g = this.glider
-    const vx = Math.sin(g.heading) * g.v + this.cond.windVec.x
-    const vz = -Math.cos(g.heading) * g.v + this.cond.windVec.z
-    for (let s = 1; s <= 8; s++) {
+    const g = this.glider, motor = g.spec.engine, { x: vx, z: vz } = this._overGround()
+    for (let s = 1; s <= (motor ? 4 : 8); s++) {
       const x = g.pos.x + vx * s, z = g.pos.z + vz * s, y = g.pos.y + g.vario * s
-      if (y < this.terrain.surfaceAt(x, z) + 30) return s
+      if (y < this.terrain.surfaceAt(x, z) + (motor ? 8 : 30)) return s
     }
     return 0
   }
@@ -1124,7 +1199,7 @@ class Game {
    */
   _finalGlide() {
     const gate = this.gates.next
-    if (!gate) return null
+    if (!gate || this.glider.spec.engine) return null // s motorem se doklouzání neřeší
     const p = this.glider.pos
     const dx = gate.x - p.x, dz = gate.z - p.z
     const dist = Math.hypot(dx, dz)
@@ -1148,7 +1223,7 @@ class Game {
   // marker nejbližšího použitelného stoupáku (🌀) — navádění na termiku
   _updateThermalMarker(slowly) {
     const el = this.ui.thermalMarker, pad = 26
-    const th = this.lift.nearestThermal(this.glider.pos)
+    const th = this.glider.spec.engine ? null : this.lift.nearestThermal(this.glider.pos)
     if (!th || th.d < 220) { place(el, null); return } // v termice netřeba
     _proj.set(th.x, th.y, th.z).project(this.camera)
     const sx = (_proj.x * 0.5 + 0.5) * innerWidth
@@ -1188,6 +1263,7 @@ function dirName(deg) {
 
 const _camTarget = new THREE.Vector3()
 const _lookTarget = new THREE.Vector3()
+const _vel = new THREE.Vector3(), _ahead = new THREE.Vector3(), _f = new THREE.Vector3(), _u = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0)
 const _proj = new THREE.Vector3()
 const _shA = new THREE.Vector3()
 const _shB = new THREE.Vector3()
@@ -1249,7 +1325,12 @@ async function boot() {
   // podruhé už se nezkouší; běží, zatímco se stahuje
   let canvas
   if (settings.get('gpu') === undefined) { const p = probe(); canvas = p.canvas; settings.set('gpu', p.speed) }
+  if (afterCrash(ORDER, todayPrague())) console.warn('minule hra spadla, začínám o stupeň níž')
   const level = startLevel(matchMedia('(pointer: coarse)').matches)
+  let world
+  guard(() => world?.level ?? level, () => {
+    loadingEl.style.display = ''; loadingEl.textContent = 'Zařízení nemá pro hru dost paměti. Zavři ostatní stránky a načti ji znovu.'
+  })
   const crew = new Crew({ meta: box, src: baked ? 'alps' : 'dmr5g', NS: LEVELS[level].surf, file: region.custom ? null : baked ? region.id : `cz-${region.id}` })
   const coreP = region.custom ? null : askCore(crew).catch(e => { console.warn(e.message); return null })
   const far = askFar(crew, box, LEVELS[level].far)
@@ -1265,7 +1346,7 @@ async function boot() {
   const [d, photo, core, weather] = await Promise.all(parts)
 
   const terrain = new Terrain(d.meta, d.heights, d.cover || photo.cover, photo.ortho)
-  const world = new World(terrain, level, crew, core, canvas)
+  world = new World(terrain, level, crew, core, canvas)
   await world.load({ sky, far })
   const game = new Game(region, terrain, weather, world, challenge)
   game.weatherP = weatherP

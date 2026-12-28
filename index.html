@@ -350,6 +350,22 @@
       transition: transform 0.15s linear, background 0.2s linear;
     }
 
+    /* páka plynu motorových letadel (planes.js) místo variometru */
+    #throttle {
+      position: fixed; right: calc(10px + env(safe-area-inset-right, 0)); top: 50%; transform: translateY(-50%); z-index: 12;
+      width: 46px; height: 190px; border-radius: 14px; overflow: hidden; display: none; touch-action: none; cursor: ns-resize; user-select: none;
+      background: rgba(8, 20, 32, 0.62); border: 1px solid rgba(255, 255, 255, 0.18); color: #fff; font-weight: 700;
+    }
+    body.motor #hud.visible ~ #throttle { display: block; }
+    body.motor #vario-gauge { display: none !important; }
+    body.motor #hud-vario ~ * { display: none; } /* průměr stoupání zajímá plachtaře; místo si vezme Mach */
+    #thr-fill { position: absolute; inset: 0; transform-origin: bottom; background: linear-gradient(0deg, #2f7fb8, #7fd0ff); opacity: 0.75; }
+    #throttle.ab #thr-fill { background: linear-gradient(0deg, #2f7fb8, #7fd0ff 80%, #ff8a2b 86%, #ffd23f); }
+    body.jet #throttle::before { content: ''; position: absolute; left: 0; right: 0; top: 14%; height: 2px; background: #ff9c3f; z-index: 1; }
+    #throttle small, #throttle b { position: absolute; left: 0; right: 0; text-align: center; z-index: 1; pointer-events: none; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); }
+    #throttle small { top: 5px; font-size: 0.55rem; opacity: 0.85; }
+    #throttle b { bottom: 6px; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+
     #gate-info {
       position: fixed; bottom: calc(14px + env(safe-area-inset-bottom, 0)); left: 50%;
       transform: translateX(-50%); z-index: 10; pointer-events: none;
@@ -509,7 +525,7 @@
     </div>
     <div class="chips" id="region-chips"></div>
     <div class="row-selects">
-      <select id="glider-sel" aria-label="Kluzák"></select>
+      <select id="glider-sel" aria-label="Letadlo"></select>
       <div class="seg" aria-label="Roční období krajiny">
         <button data-season="dnes">🌤 Dnes</button><button data-season="leto">☀️ Léto</button><button data-season="zima">❄️ Zima</button>
       </div>
@@ -546,6 +562,9 @@
       <b>Mobil:</b> náklon telefonu, nebo <b>✋ knipl prstem</b> — přepneš tlačítkem vpravo dole.
       Náklon k sobě = přitažení (stoupáš). Tlačítko <b>⇅</b> (na PC ⚙ Nastavení)
       směr obrátí pro všechno ovládání, dvojklep rekalibruje držení telefonu.<br>
+      <b>S motorem</b> (Edge 540, F-15): plyn <b>W / S</b>, na ovladači spouště, na mobilu páka vpravo. Krátký pohyb do strany
+      letadlo nakloní, nadoraz držený výkrut točí dokola, přitažení nadoraz udělá přemet. U F-15 je nad oranžovou čarou forsáž —
+      bez ní zvuk nepřekonáš.<br>
       <span class="tip">⚠ Pod ~60 km/h přetažení. V zatáčce klesáš rychleji. Variometr pípá ve stoupání.<br>
       U brány dole svítí <b>doklouzání</b>: ▲ +180 m = doletíš s rezervou, ▼ = tolik ti chybí (⛰ = brzdí tě hřeben).<br>
       👻 Průsvitný kluzák je <b>duch</b> tvého rekordu — u každé brány vidíš, o kolik vedeš nebo ztrácíš.</span>
@@ -626,7 +645,7 @@
     <div class="pill"><small>VÝŠKA</small><span id="hud-alt">0</span><small style="margin-left:6px">AGL</small><span id="hud-agl">0</span></div>
     <div class="pill"><small>VARIO</small><span id="hud-vario">0.0</span><small style="margin-left:6px">⌀20s</small><span id="hud-vario-avg">0.0</span></div>
     <div class="pill"><small>VÍTR</small><span id="wind-arrow" style="display:inline-block">↑</span></div>
-    <div class="pill"><small>LEŤ</small><span id="hud-stf">95</span></div>
+    <div class="pill"><small id="hud-stf-l">LEŤ</small><span id="hud-stf">95</span></div>
     <button class="pill" id="mute-btn">🔊</button>
     <button class="pill" id="map-btn">🗺</button>
     <button class="pill" id="season-btn" title="Léto / zima (L)">☀️</button>
@@ -635,6 +654,7 @@
     <div id="vario-zero"></div><div class="vt p25"></div><div class="vt m25"></div>
     <div id="vario-needle"></div>
   </div>
+  <div id="throttle" title="Plyn (W / S)"><div id="thr-fill"></div><small id="thr-l">PLYN</small><b id="thr-val">75</b></div>
 
   <div id="rotate-hint">
     <div class="rot-ic">📱 ↻</div>
