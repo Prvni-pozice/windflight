@@ -315,8 +315,9 @@ export class Ground {
     this.detail = d // dlaždice se dělí, když je blíž než detail × její velikost
     // vzdálenost v násobcích velikosti, na které se má dlaždice už krýt s hrubší sousední mřížkou
     this.U.uMorph.value.set(2 * d * 0.72, 2 * d * 0.97)
-    this.photos.resize(L.tiles, L.aniso); this.U.uPhoto.value = this.photos.tex
-    for (const n of this.nodes.values()) if (n.layer >= this.photos.n) { n.layer = -1; n.state = 0 }
+    const keep = [...this.nodes.values()].filter(n => n.layer >= 0).sort((a, b) => b.used - a.used)
+    this.photos.resize(L.tiles, L.aniso, keep); this.U.uPhoto.value = this.photos.tex
+    for (const n of keep) if (n.layer < 0) n.state = 0
   }
 
   /**
