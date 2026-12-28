@@ -60,35 +60,67 @@ vec3 wfColor(vec3 c, float kind) {
   return c;
 }`
 
+// Čtení uvnitř větví mají předem daný stupeň zmenšení (textureLod, textureGrad):
+// jinak je překladač pro Windows vytáhne ven a čte se všechno všude.
 const NORMAL = /* glsl */`
-  float wfUp = 1.0;
-  vec4 wfS = surfAt(vWorldP.xz);
-  float wfDist = distance(vWorldP, uCam);
-  float wfWater = smoothstep(0.42, 0.6, wfS.b) * (inMap(vWorldP.xz) ? 1.0 : 0.0);
+  highp vec2 q = vWorldP.xz; vec2 su = (q - uMap.xy) * uMap.zw + 0.5, qx = dFdx(q), qy = dFdy(q);
+  float px = 0.5 * log2(abs(qx.x * qy.y - qx.y * qy.x) + 1e-7); // velikost bodu obrazu na zemi
+  #define NOISE(P) textureLod(uNoise, q / P, px + 8.0 - log2(P))
+  float wfIn = inMap(q) ? 1.0 : 0.0, wfDist = distance(vWorldP, uCam);
+  vec4 wfS = texture2D(uSurf, su) * wfIn;
+  float wfWater = smoothstep(0.42, 0.6, wfS.b);
   { // most přes řeku je na snímku světlý a šedý → není to hladina
     float hi = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), lo = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
     wfWater *= 1.0 - smoothstep(0.16, 0.3, hi) * (1.0 - smoothstep(0.25, 0.5, (hi - lo) / hi));
     wfWater *= 1.0 - 0.9 * snowAt(vWorldP.y, 1.0, 0.5); // nad sněhovou čarou jsou rybníky zamrzlé
   }
-  float wfCan = wfS.r * 51.0;
-  float wfWood = smoothstep(2.0, 6.0, wfCan);
+  float wfWood = smoothstep(2.0, 6.0, wfS.r * 51.0);
+  vec3 wfN;
   {
-    float e = clamp(wfDist * 0.004, 5.0, 220.0);
-    vec2 q = vWorldP.xz;
-    float a = lift(surfAt(q - vec2(e, 0.0)).r) - lift(surfAt(q + vec2(e, 0.0)).r), b = lift(surfAt(q - vec2(0.0, e)).r) - lift(surfAt(q + vec2(0.0, e)).r);
-    vec2 sl = landG(q);
-    vec3 n = normalize(vec3(a / (2.0 * e) - sl.x, 1.0, b / (2.0 * e) - sl.y)); wfUp = n.y;
-    // koruny: hrbolatý povrch lesa
-    vec2 r = texture2D(uNoise, q / 46.0).rg - 0.5, r2 = texture2D(uNoise, q / 260.0 + 0.3).rg - 0.5;
-    n.xz += (r * 2.4 + r2 * 0.9) * wfWood * (1.0 - smoothstep(2500.0, 9000.0, wfDist));
-    if (wfWater > 0.01) {
-      vec2 w1 = texture2D(uNoise, q / 9.0 + uTime * vec2(0.035, 0.02)).rg - 0.5, w2 = texture2D(uNoise, q / 31.0 - uTime * vec2(0.012, 0.019)).rg - 0.5;
-      float calm = 1.0 / (1.0 + wfDist / 700.0);
-      n = mix(n, normalize(vec3((w1 * 0.05 + w2 * 0.045) * (0.35 + calm), 1.0).xzy), wfWater);
-    }
-    normal = normalize((viewMatrix * vec4(normalize(n), 0.0)).xyz);
+    float e = clamp(wfDist * 0.006, 7.5, 300.0), c = lift(wfS.r);
+    vec2 sl = landG(q, qx, qy) - (vec2(c) - vec2(lift(texture2D(uSurf, su + vec2(e * uMap.z, 0.0)).r), lift(texture2D(uSurf, su + vec2(0.0, e * uMap.w)).r))) * wfIn / e;
+    wfN = normalize(vec3(-sl.x, 1.0, -sl.y));
   }
-  roughnessFactor = mix(roughnessFactor, 0.07 + 0.12 * smoothstep(300.0, 8000.0, wfDist), wfWater);`
+  float wfUp = wfN.y;
+  if (wfWood > 0.0 && wfDist < 9000.0) { // koruny: hrbolatý povrch lesa
+    vec2 r = NOISE(46.0).rg - 0.5, r2 = textureLod(uNoise, q / 260.0 + 0.3, px).rg - 0.5;
+    wfN.xz += (r * 2.4 + r2 * 0.9) * wfWood * (1.0 - smoothstep(2500.0, 9000.0, wfDist));
+  }
+  if (wfWater > 0.01) {
+    vec2 w1 = textureLod(uNoise, q / 9.0 + uTime * vec2(0.035, 0.02), px + 4.8).rg - 0.5, w2 = textureLod(uNoise, q / 31.0 - uTime * vec2(0.012, 0.019), px + 3.0).rg - 0.5;
+    float calm = 1.0 / (1.0 + wfDist / 700.0);
+    wfN = mix(wfN, normalize(vec3((w1 * 0.05 + w2 * 0.045) * (0.35 + calm), 1.0).xzy), wfWater);
+    roughnessFactor = mix(roughnessFactor, 0.07 + 0.12 * smoothstep(300.0, 8000.0, wfDist), wfWater);
+  }
+  wfN = normalize(wfN); normal = normalize((viewMatrix * vec4(wfN, 0.0)).xyz);`
+
+// Světlo. Suchá zem má drsnost 1: odlesk i rozptyl oblohy pak míří do normály,
+// takže výpočet z three.js vyjde stejně na jedno čtení a pár násobení místo
+// šesti čtení. Celý se počítá jen tam, kde se něco leskne (voda, sníh).
+const LIGHT = /* glsl */`
+  IncidentLight directLight; getDirectionalLightInfo(directionalLights[0], directLight);
+  vec3 wfV = normalize(vViewPosition), wfSky = textureCubeUV(envMap, envMapRotation * wfN, 1.0).rgb * envMapIntensity;
+  float nl = saturate(dot(normal, directLight.direction)), nv = saturate(dot(normal, wfV)), wfSun = landShade(vWorldP);
+  if (nl * wfSun > 0.0) {
+    wfSun *= cloudShade(vWorldP);
+    #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+      DirectionalLightShadow s = directionalLightShadows[0];
+      if (receiveShadow) wfSun *= getShadow(directionalShadowMap[0], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, vDirectionalShadowCoord[0]);
+    #endif
+  }
+  directLight.color *= wfSun;
+  if (roughnessFactor > 0.999) {
+    float shine = 0.0165 / (nv + 0.19); // odrazivost oblohy (tabulka dfgLUT pro drsnost 1)
+    reflectedLight.directDiffuse = nl * directLight.color * RECIPROCAL_PI * (diffuseColor.rgb + F_Schlick(0.04, 1.0, sqrt(max(0.0, 0.5 + 0.5 * dot(wfV, directLight.direction)))) * 0.5 / max(nl + nv, 1e-4));
+    reflectedLight.indirectDiffuse = wfSky * diffuseColor.rgb * (1.0 - shine);
+    reflectedLight.indirectSpecular = wfSky * shine;
+  } else {
+    PhysicalMaterial material;
+    material.diffuseColor = material.diffuseContribution = diffuseColor.rgb; material.metalness = 0.0; material.roughness = max(roughnessFactor, 0.0525);
+    material.specularColor = material.specularColorBlended = vec3(0.04); material.specularF90 = 1.0;
+    RE_Direct(directLight, -vViewPosition, normal, wfV, vec3(0.0), material, reflectedLight);
+    RE_IndirectSpecular(getIBLRadiance(wfV, normal, material.roughness), wfSky * PI, vec3(0.0), -vViewPosition, normal, wfV, vec3(0.0), material, reflectedLight);
+  }`
 
 export class Ground {
   constructor(scene, land, renderer) {
@@ -158,14 +190,15 @@ export class Ground {
             float hh = landH(wp) + lift(surfAt(wp).r) * smoothstep(400.0, 40.0, uTile.z / ${SEG}.0);
             vec3 transformed = vec3(wp.x, hh - position.y * uTile.z * 0.06, wp.y);
             vWorldP = vec3(wp.x, hh, wp.y);`)
-        sh.fragmentShader = sh.fragmentShader
+        const fs = sh.fragmentShader, cut = '#include <lights_fragment_end>'
+        sh.fragmentShader = (fs.slice(0, fs.indexOf('#include <lights_physical_fragment>')) + LIGHT + fs.slice(fs.indexOf(cut) + cut.length))
           .replace('#include <map_fragment>', /* glsl */`
             vec2 puv = (vWorldP.xz - uPhotoRect.xy) * uPhotoRect.zw;
             vec4 ph = texture2D(uPhoto, puv);
             // čistá bílá nebo průhledná = tady ostrý snímek není → základní mapa, za okrajem obzor
             vec3 wide = kindIsSnow() ? textureLod(uPhoto, puv, 5.0).rgb : ph.rgb; // v horách je bílý i sníh → rozhoduje okolí
             float miss = max(1.0 - ph.a, smoothstep(0.94, 0.985, min(wide.r, min(wide.g, wide.b)))), kind = uPhotoKind;
-            ph.rgb = wfColor(ph.rgb, kind);
+            vec3 raw = ph.rgb; ph.rgb = wfColor(raw, kind);
             if (miss > 0.0) {
               vec2 c = vWorldP.xz - uMap.xy; float pd = distance(vWorldP, uCam);
               vec3 fb = wfColor(textureLod(uFarPhoto, c / ${FAR.toFixed(1)} + 0.5, clamp(log2(pd / 60000.0), 0.0, 5.0)).rgb, 3.0);
@@ -181,19 +214,20 @@ export class Ground {
             // zblízka by byl snímek rozmazaný → jemná kresba trávy a hlíny
             float near = 1.0 - smoothstep(60.0, 900.0, wfDist), grain = 0.0;
             if (near > 0.0) {
-              float n1 = texture2D(uNoise, vWorldP.xz / 2.3).b, n2 = texture2D(uNoise, vWorldP.xz / 13.0).b, n3 = texture2D(uNoise, vWorldP.xz / 0.61).b;
-              float k = (n2 - 0.5) * 0.5 + (n1 - 0.5) * 0.55 * (1.0 - smoothstep(30.0, 260.0, wfDist)) + (n3 - 0.5) * 0.7 * (1.0 - smoothstep(6.0, 50.0, wfDist));
-              grain = k * near; diffuseColor.rgb *= 1.0 + grain * (1.0 - wfWater);
+              grain = (NOISE(13.0).b - 0.5) * 0.5;
+              if (wfDist < 260.0) grain += (NOISE(2.3).b - 0.5) * 0.55 * (1.0 - smoothstep(30.0, 260.0, wfDist));
+              if (wfDist < 50.0) grain += (NOISE(0.61).b - 0.5) * 0.7 * (1.0 - smoothstep(6.0, 50.0, wfDist));
+              grain *= near; diffuseColor.rgb *= 1.0 + grain * (1.0 - wfWater);
             }
             // podrost: zelenohnědá tma pod stromy místo rozmazané fotky korun
             float wl = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 1.0, 0.45) * (0.012 + wl * 0.42), wfWood * mix(0.6, 0.85, 1.0 - smoothstep(500.0, 3000.0, wfDist)));
-            { // sníh podle skutečné sněhové čáry
-              float sn = snowAt(vWorldP.y, wfUp, texture2D(uNoise, vWorldP.xz / 410.0).b) * (1.0 - wfWater) * (1.0 - 0.45 * wfWood);
+            if (uSnow > 0.0) { // sníh podle skutečné sněhové čáry
+              float sn = snowAt(vWorldP.y, wfUp, NOISE(410.0).b) * (1.0 - wfWater) * (1.0 - 0.45 * wfWood);
               if (sn > 0.0) {
-                float gr = texture2D(uNoise, vWorldP.xz / 38.0).b, l0 = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
+                float gr = NOISE(38.0).b, l0 = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
                 // skály, rýhy a vyfoukaná místa ze snímku prosvítají i sněhem, jinak je plochý
-                float rock = clamp(1.0 + 1.5 * dot(texture2D(uPhoto, puv).rgb - textureLod(uPhoto, puv, 3.0).rgb, vec3(0.333)), 0.62, 1.22);
+                float rock = clamp(1.0 + 1.5 * dot(raw - textureLod(uPhoto, puv, 3.0).rgb, vec3(0.333)), 0.62, 1.22);
                 sn *= smoothstep(0.12, 0.62, sn + (rock - 1.0) * 1.4); // okraj sněhu kopíruje skály, není rozmazaný
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.77, 0.81, 0.87) * (0.88 + 0.16 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)) * rock * (1.0 + 0.3 * grain), sn);
                 roughnessFactor = mix(roughnessFactor, 0.55, sn);

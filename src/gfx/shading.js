@@ -44,7 +44,7 @@ float cloudShade(vec3 w) {
     vec4 q = uCloudMat[i] * vec4(w, 1.0);
     vec2 uv = q.xy / q.w * 0.5 + 0.5;
     if (min(uv.x, uv.y) > 0.01 && max(uv.x, uv.y) < 0.99) {
-      vec4 s = texture(uCloudMap, vec3(uv, float(i)));
+      vec4 s = textureLod(uCloudMap, vec3(uv, float(i)), 0.0);
       return 0.1 + 0.9 * exp(-min(s.b, s.g * max(0.0, top - s.r))); // kus světla mrakem projde
     }
   }
@@ -124,13 +124,18 @@ float landRough(highp vec2 p) { // nejbližší bod bez prolínání: jen na odh
   if (min(u.x, u.y) > 0.0 && max(u.x, u.y) < 1.0) return texelFetch(uCoreH, ivec2(u * 2048.0), 0).r;
   return texelFetch(uFarH, clamp(ivec2(((p - uMap.xy) / ${FAR.toFixed(1)} + 0.5) * 1024.0), ivec2(0), ivec2(1023)), 0).r;
 }
-// sklon terénu předpočítaný v land.js: jedno čtení místo desítek
+// sklon terénu předpočítaný v land.js: jedno čtení místo desítek. Ze tří map se
+// čte jen ta, která tu platí; dx, dy = změna p na sousední bod obrazu (uvnitř
+// větve si ji grafika sama spolehlivě nespočítá).
 uniform sampler2D uCoreG, uFarG, uFineG;
-vec2 landG(vec2 p) {
+vec2 landG(highp vec2 p, vec2 dx, vec2 dy) {
   highp vec2 u = (p - uFineR.xy) * uFineR.z, q = p - uMap.xy; vec2 m = abs(q) * uMap.zw * 2.0, e = min(u, uFineR.w - 1.0 - u) / max(uFineR.w, 1.0);
   float w = uFineR.w > 0.5 ? smoothstep(0.01, 0.08, min(e.x, e.y)) : 0.0, c = 1.0 - smoothstep(0.96, 0.998, max(m.x, m.y));
-  vec2 a = texture2D(uFineG, (u + 0.5) / max(uFineR.w, 1.0)).rg, b = texture2D(uCoreG, q * uMap.zw + 0.5).rg, d = texture2D(uFarG, q / ${FAR.toFixed(1)} + 0.5).rg;
-  return mix(mix(d, b, c), a, w);
+  vec2 g = vec2(0.0);
+  if (w > 0.0) { float k = uFineR.z / uFineR.w; g = w * textureGrad(uFineG, (u + 0.5) / uFineR.w, dx * k, dy * k).rg; }
+  if (w < 1.0 && c > 0.0) g += (1.0 - w) * c * textureGrad(uCoreG, q * uMap.zw + 0.5, dx * uMap.zw, dy * uMap.zw).rg;
+  if (w < 1.0 && c < 1.0) g += (1.0 - w) * (1.0 - c) * textureGrad(uFarG, q / ${FAR.toFixed(1)} + 0.5, dx / ${FAR.toFixed(1)}, dy / ${FAR.toFixed(1)}).rg;
+  return g;
 }
 bool inMap(vec2 p) { vec2 m = abs(p - uMap.xy) * uMap.zw; return max(m.x, m.y) < 0.4995; }
 vec4 surfAt(vec2 p) { return inMap(p) ? texture2D(uSurf, (p - uMap.xy) * uMap.zw + 0.5) : vec4(0.0); }`
