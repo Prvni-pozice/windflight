@@ -104,7 +104,9 @@ function treeGeometry(kind, dense = 1) {
 }
 
 const FR = 4, PX = 256, HALF = 0.56 // snímků (0°, 30°, 60°, 90°), rozlišení, polovina záběru
-// barva kresby je skoro jen odstín jasu → ukládá se jas a zbytek textury nese normálu
+// Barva kresby je skoro jen odstín jasu → ukládá se jas a zbytek textury nese
+// normálu. V jasu je i šero dole mezi stromy (podle výšky na stromě, ne podle
+// místa v obrázku): shora tak má každá koruna světlý vršek a tmavý okraj.
 const HUE = ['0.42, 1.0, 0.29', '0.534, 1.0, 0.15']
 
 /** Předkreslí oba stromy ze čtyř výšek: R = jas, GB = normála, A = krytí. */
@@ -115,7 +117,7 @@ function bakeImpostors(renderer, geos, map) {
   renderer.toneMapping = THREE.NoToneMapping
   const mat = new THREE.ShaderMaterial({
     side: THREE.DoubleSide, vertexColors: true, uniforms: { map: { value: map } },
-    vertexShader: 'varying vec2 vUv; varying vec3 vN, vC; void main(){ vUv = uv; vC = color; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    vertexShader: 'varying vec2 vUv; varying vec3 vN, vC; void main(){ vUv = uv; vC = color * mix(0.5, 1.1, smoothstep(0.2, 0.9, position.y)); vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: 'varying vec2 vUv; varying vec3 vN, vC; uniform sampler2D map; void main(){ vec4 t = texture2D(map, vUv); if (t.a < 0.4) discard; gl_FragColor = vec4(t.g * vC.g, normalize(vN).xy * 0.5 + 0.5, 1.0); }',
   })
   renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.autoClear = false
@@ -217,11 +219,10 @@ void main() {
   vec3 N = vec3(n * 0.62, sqrt(max(0.0, 1.0 - dot(n, n))) * 0.6 + 0.4);
   N = normalize(N + 0.3 * vec3(0.0, sqrt(1.0 - vTint.w * vTint.w), vTint.w));
   float ndl = max(0.0, dot(N, vL)) * RECIPROCAL_PI;
-  float sun = vG.x * mix(0.4, 1.0, smoothstep(0.25, 0.85, vUvY.z)); // spodek koruny stíní sousedi
   // 0,018 = odlesk drsného povrchu; dohromady vyjde totéž co MeshStandardMaterial, jen bez pěti čtení textur
   vec3 amb = vAmb * alb;
   amb = mix(dot(amb, vec3(0.3, 0.6, 0.1)) * vec3(1.06, 1.0, 0.9), amb, 0.4) + vAmb * 0.018;
-  gl_FragColor = vec4(directionalLights[0].color * sun * (alb * (ndl + vG.y) + ndl * 0.018) + amb, 1.0);
+  gl_FragColor = vec4(directionalLights[0].color * vG.x * (alb * (ndl + vG.y) + ndl * 0.018) + amb, 1.0);
 }`
 
 export class Trees {
