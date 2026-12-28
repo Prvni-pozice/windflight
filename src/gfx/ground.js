@@ -1,8 +1,9 @@
 // ground.js — krajina jako strom dlaždic (CDLOD). Každá dlaždice je tatáž
 // mřížka, výšky si čte ve vertex shaderu z textur; blíž ke kameře jsou
 // dlaždice menší a snímek ostřejší (z10 až z19: ČÚZK, IGN, swisstopo).
-// Všechny se kreslí jedním voláním (instance), od nejbližší k nejvzdálenější,
-// ať se body schované za kopcem vůbec nepočítají.
+// Kreslí se po instancích od nejbližší k nejvzdálenější, ať se body schované za
+// kopcem vůbec nepočítají. Hustota mřížky (8, 16, 32) se řídí členitostí: rovina
+// vypadá stejně i s šestnáctinou trojúhelníků.
 // Kde ostrý snímek není (za hranicí), kreslí se základní snímek mapy.
 //
 // Lesy zvedají povrch na část výšky porostu: z dálky je vidět jejich hmota
@@ -14,7 +15,8 @@ import { Photos } from './photos.js'
 import { LEVELS } from './levels.js'
 import { IMAGERY } from '../geo.js'
 
-const ZMIN = 9, SEG = 32, MAX = 2048 // dlaždic na obraze
+const ZMIN = 9, SEGS = [8, 16, 32], MAX = 1024 // nejvíc dlaždic na obraze od jedné hustoty
+const FLOATS = 11, H = new Float64Array(25)
 export const CANOPY_LIFT = 0.62 // jaký díl výšky lesa zvedne povrch
 const LIFT = `float lift(float c) { c *= 51.0; return c * ${CANOPY_LIFT} * smoothstep(3.0, 10.0, c); }\n`
 // odkud brát ostré snímky, v pořadí; číslo = způsob doladění barev ve wfColor
@@ -198,29 +200,36 @@ export class Ground {
     if (!n) {
       const { ox, oz, sx, sz } = this.frameOf.tile(z, x, y), size = Math.max(sx, sz)
       // layer = vrstva se snímkem (−1 = nemá), used = kdy byl naposledy na obraze, state: 1 = stahuje se, 2 = má, 3 = není
-      n = { key, z, x, y, size, ox, oz, sx, sz, box: new THREE.Box3(), layer: -1, kind: 0, state: 0, seen: 0, used: 0, d: 0, stale: false }
+      n = { key, z, x, y, size, ox, oz, sx, sz, box: new THREE.Box3(), layer: -1, kind: 0, state: 0, seen: 0, used: 0, d: 0, err: 0, stale: false, up: null, up2: null }
       this._box(n); this.nodes.set(key, n)
     }
     return n
   }
 
-  /** Obálka dlaždice podle výšek v síti 5×5. */
+  /** Obálka dlaždice podle výšek v síti 5×5 a z téhož odhad, o kolik metrů by se spletla mřížka 16×16. */
   _box(n) {
-    let lo = Infinity, hi = -Infinity
-    for (let j = 0; j <= 4; j++) for (let i = 0; i <= 4; i++) { const h = this.land.ground(n.ox + i * n.sx / 4, n.oz + j * n.sz / 4); lo = Math.min(lo, h); hi = Math.max(hi, h) }
+    let lo = Infinity, hi = -Infinity, c = 0, wood = 0
+    for (let k = 0; k < 25; k++) {
+      const x = n.ox + k % 5 * n.sx / 4, z = n.oz + (k / 5 | 0) * n.sz / 4, h = H[k] = this.land.ground(x, z)
+      lo = Math.min(lo, h); hi = Math.max(hi, h); wood += this.land.trees(x, z) > 4
+    }
+    for (let j = 0; j < 5; j++) for (let i = 1; i < 4; i++) c += (H[j * 5 + i - 1] - 2 * H[j * 5 + i] + H[j * 5 + i + 1]) ** 2 + (H[i * 5 - 5 + j] - 2 * H[i * 5 + j] + H[i * 5 + 5 + j]) ** 2
+    // podíl změřen na mapách Křemešníku, Prahy, Lysé hory a Chamonix
+    n.err = Math.sqrt(c / 30) * 0.08 * 2 ** (0.4 * Math.max(0, 16 - n.z)) + (wood && wood < 25 ? 1.3 : 0) // + kraje lesa
     const pad = Math.min(400, n.size * 0.12) + 5
     n.stale = false; n.box.min.set(n.ox, lo - pad, n.oz); n.box.max.set(n.ox + n.sx, hi + pad + 45, n.oz + n.sz)
   }
 
+  /** Nejřidší mřížka, která se od přesného tvaru nikde neliší o víc než asi bod obrazu. */
+  _seg(n) {
+    const may = this.tol * n.size
+    return n.err * 2.3 < may || n.size < 8.5 * this.step ? 0 : n.err < may || n.size < 17 * this.step ? 1 : 2
+  }
+
   _mesh() {
-    const g = gridGeometry(SEG), b = this.inst = new THREE.InstancedInterleavedBuffer(new Float32Array(MAX * 10), 10)
-    b.setUsage(THREE.DynamicDrawUsage)
-    g.setAttribute('aTile', new THREE.InterleavedBufferAttribute(b, 4, 0)) // roh a rozměr dlaždice
-    g.setAttribute('aRect', new THREE.InterleavedBufferAttribute(b, 4, 4)) // roh a 1/rozměr snímku (může být od předka)
-    g.setAttribute('aPhoto', new THREE.InterleavedBufferAttribute(b, 2, 8))
     const mat = lit(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }), {
       key: 'terrain', uniforms: this.U, ownPosition: true, head: HEAD,
-      vertHead: `attribute vec4 aTile, aRect; attribute vec2 aPhoto; varying highp vec2 vPuv; varying vec2 vPhoto; uniform vec2 uMorph; uniform vec3 uCam; uniform vec4 uMap;\n${GLSL_HEIGHT}\n${LIFT}`,
+      vertHead: `attribute vec4 aTile, aRect; attribute vec3 aPhoto; varying highp vec2 vPuv; varying vec2 vPhoto; uniform vec2 uMorph; uniform vec3 uCam; uniform vec4 uMap;\n${GLSL_HEIGHT}\n${LIFT}`,
       patch(sh) {
         sh.vertexShader = sh.vertexShader
           .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
@@ -228,12 +237,13 @@ export class Ground {
             vec2 g = position.xz;
             vec2 w0 = aTile.xy + g * aTile.zw;
             float d0 = distance(vec3(w0.x, landRough(w0), w0.y), uCam), size = max(aTile.z, aTile.w);
-            float mk = smoothstep(uMorph.x * size, uMorph.y * size, d0);
-            g -= fract(g * ${(SEG / 2).toFixed(1)}) / ${(SEG / 2).toFixed(1)} * mk;
+            g -= fract(g * aPhoto.z) / aPhoto.z * smoothstep(uMorph.x * size, uMorph.y * size, d0);
             vec2 wp = aTile.xy + g * aTile.zw;
-            float hh = landH(wp) + lift(surfAt(wp).r) * smoothstep(400.0, 40.0, aTile.z / ${SEG}.0);
+            float hh = landH(wp);
+            // les v dálce: řidší vrcholy potřebují vyhlazenou mapu, nakonec splyne s terénem
+            if (d0 < 42000.0 && inMap(wp)) hh += lift(textureLod(uSurf, (wp - uMap.xy) * uMap.zw + 0.5, log2(max(d0 / 4000.0, 1.0))).r) * smoothstep(42000.0, 6000.0, d0);
             vec3 transformed = vec3(wp.x, hh - position.y * aTile.z * 0.06, wp.y);
-            vWorldP = vec3(wp.x, hh, wp.y); vPuv = (wp - aRect.xy) * aRect.zw; vPhoto = aPhoto;`)
+            vWorldP = vec3(wp.x, hh, wp.y); vPuv = (wp - aRect.xy) * aRect.zw; vPhoto = aPhoto.xy;`)
         const fs = sh.fragmentShader, cut = '#include <lights_fragment_end>'
         sh.fragmentShader = (fs.slice(0, fs.indexOf('#include <lights_physical_fragment>')) + LIGHT + fs.slice(fs.indexOf(cut) + cut.length))
           .replace('#include <map_fragment>', PHOTO)
@@ -241,10 +251,17 @@ export class Ground {
           .replace('#include <normal_fragment_maps>', NORMAL + DETAIL)
       },
     })
-    this.geo = g
-    const m = new THREE.Mesh(g, mat)
-    m.frustumCulled = false; m.matrixAutoUpdate = false; m.receiveShadow = true
-    this.group.add(m)
+    this.sets = SEGS.map(k => {
+      const g = gridGeometry(k), b = new THREE.InstancedInterleavedBuffer(new Float32Array(MAX * FLOATS), FLOATS)
+      b.setUsage(THREE.DynamicDrawUsage)
+      g.setAttribute('aTile', new THREE.InterleavedBufferAttribute(b, 4, 0)) // roh a rozměr dlaždice
+      g.setAttribute('aRect', new THREE.InterleavedBufferAttribute(b, 4, 4)) // roh a 1/rozměr snímku (může být od předka)
+      g.setAttribute('aPhoto', new THREE.InterleavedBufferAttribute(b, 3, 8)) // vrstva, druh barev, polovina hustoty rodiče = mřížka, do které se přelévá
+      const m = new THREE.Mesh(g, mat)
+      m.frustumCulled = false; m.matrixAutoUpdate = false; m.receiveShadow = true
+      this.group.add(m)
+      return { m, g, b, n: 0 }
+    })
   }
 
   /** Dlaždice, jejíž snímek se tu použije: sama, nebo nejbližší předek, který ho má. */
@@ -319,9 +336,11 @@ export class Ground {
   get pending() { return this.queue.length + this.loading + this.ready.length }
   get count() { return this.vis.length }
 
-  update(camera) {
+  update(camera, heightPx) {
     this.frame++
     const cam = camera.position, q = this.detail, vis = this.vis
+    this.tol = 1.25 * 2 / (camera.projectionMatrix.elements[5] * heightPx) * q // bod obrazu na nejbližším místě dlaždice, díl její velikosti
+    this.step = this.land.fineStep || 6
     this.frustum.setFromProjectionMatrix(this._m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     vis.length = 0
     let fix = 30
@@ -335,20 +354,22 @@ export class Ground {
         return
       }
       if (!this.frustum.intersectsBox(n.box)) return
-      this._want(n, d); n.d = d; n.up2 = up2; vis.push(n)
+      this._want(n, d); n.d = d; n.up = up; n.up2 = up2; vis.push(n)
     }
     for (const [z, x, y] of this.roots) visit(z, x, y)
     vis.sort((a, b) => a.d - b.d)
-    const a = this.inst.array, count = Math.min(vis.length, MAX)
-    for (let i = 0, o = 0; i < count; i++) {
-      const n = vis[i], p = this._photo(n)
+    for (const t of this.sets) t.n = 0
+    for (const n of vis) {
+      const p = this._photo(n), t = this.sets[this._seg(n)], a = t.b.array
+      if (t.n === MAX) continue
+      let o = t.n++ * FLOATS
       a[o++] = n.ox; a[o++] = n.oz; a[o++] = n.sx; a[o++] = n.sz
-      if (p) { a[o++] = p.ox; a[o++] = p.oz; a[o++] = 1 / p.sx; a[o++] = 1 / p.sz; a[o++] = p.layer; a[o++] = p.kind } else { a.fill(0, o, o + 4); o += 4; a[o++] = -1; a[o++] = 0 }
+      a[o++] = p ? p.ox : 0; a[o++] = p ? p.oz : 0; a[o++] = p ? 1 / p.sx : 0; a[o++] = p ? 1 / p.sz : 0
+      a[o++] = p ? p.layer : -1; a[o++] = p ? p.kind : 0; a[o] = SEGS[n.up ? this._seg(n.up) : 2] / 2
       // hodně hrubé → napřed jeden snímek pro 16 dlaždic, ať popředí nezůstane rozmazané
       if (n.up2 && (!p || n.z - p.z > 2)) this._want(n.up2, n.up2.box.distanceToPoint(cam))
     }
-    this.geo.instanceCount = count
-    this.inst.clearUpdateRanges(); this.inst.addUpdateRange(0, count * 10); this.inst.needsUpdate = true
+    for (const t of this.sets) { t.g.instanceCount = t.n; t.m.visible = t.n > 0; t.b.clearUpdateRanges(); t.b.addUpdateRange(0, t.n * FLOATS); t.b.needsUpdate = true }
     if (this.frame % 60 === 0) {
       for (const n of this.nodes.values()) if (n.seen < this.frame - 900 && n.state !== 1 && n.layer < 0) this.nodes.delete(n.key)
     }
