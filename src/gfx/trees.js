@@ -202,7 +202,7 @@ void main() {
   vG = vec4(sun, 0.3 * pow(max(0.0, -dot(to, uSunDir)), 3.0), snowAt(b.y + h * 0.5, 1.0, 0.5), side);
   vL = vec3(dot(uSunDir, r), dot(uSunDir, up), dot(uSunDir, to));
   vAmb = textureCubeUV(envMap, normalize(r * position.x * 0.45 + up * position.y * 0.45 + to * 0.8 + vec3(0.0, 0.3, 0.0)), 1.0).rgb * envMapIntensity;
-  vTint = vec4(aTint.rgb * ${RT} * (aInfo.y > 0.5 ? vec3(${HUE[1]}) : vec3(${HUE[0]})) * (1.5 - 0.5 * kind), to.y); // v řidší výsadbě je víc vidět na tmavé spodky
+  vTint = vec4(aTint.rgb * ${RT} * (aInfo.y > 0.5 ? vec3(${HUE[1]}) : vec3(${HUE[0]})) * (1.0 + mix(0.5, 0.2, aInfo.y) * (1.0 - kind) * (1.0 - 0.8 * vG.z)), to.y); // v řidší výsadbě je víc vidět na tmavé spodky
 }`
 const farFragment = /* glsl */`
 #include <common>
