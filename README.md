@@ -125,6 +125,10 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
 - **Lesy** (`trees.js`): stojí tam, kde je vidí model povrchu ČÚZK (v Alpách
   LiDAR IGN), ve skutečné výšce; barva a druh ze snímku. Blízko 3D, dál
   obrázky ze čtyř úhlů, nejdál zvednutý terén. Do korun i střech se naráží.
+  Obrázků s dálkou plynule ubývá (stromy v bloku jsou seřazené, kreslí se jen
+  začátek) a zbylé se rozšíří; spodek stromu schovaný pod zvednutým lesem se
+  nekreslí. Sahá-li se na `CANOPY_LIFT` nebo na `lift()` v `ground.js`, musí
+  s tím souhlasit `top` v `Trees._make`, jinak stromy visí ve vzduchu.
 - **Domy** (`houses.js`): OpenStreetMap, střechy sedlové/valbové, za šera
   okna. **Stíny**: mraky (`shading.js`), hřebeny a kraje lesů (`sunmask.js`).
 - **Větroně** (`glider-model.js`): pět typů z profilů, kormidla se hýbou

@@ -2,12 +2,20 @@
 // tam stojí stromy té výšky, a barvu mají z leteckého snímku.
 // Blízko kamery jsou prostorové (smrk, listnáč), dál obrázky předkreslené
 // z téhož modelu ze čtyř výšek pohledu, ještě dál stačí zvednutý terén.
+//
+// Obrázky jsou nejdražší část celého obrazu: les je hustý a šikmý pohled jím
+// prochází desítkami vrstev. Proto jsou oříznuté těsně na korunu, spodek
+// schovaný pod zvednutým lesem se nekreslí, s dálkou stromů plynule ubývá
+// (zbylé se rozšíří) a světlo se počítá jednou na strom, ne v každém bodě.
 import * as THREE from 'three'
-import { lit } from './shading.js'
+import { lit, U, GLSL_LIGHT } from './shading.js'
 import { CANOPY_LIFT } from './ground.js'
 import { touched } from './codec.js'
 
-const CH = 256, STEP = 6.2, MAX = 900
+const CH = 256, N = 41, ST = CH / N // blok v metrech, sazenic na stranu
+const SUB = 4, CELL = CH / SUB // blízké stromy se zapínají po čtvercích 64 m
+const M = 3 // z kolika okolních sazenic se zjišťuje, co je schované pod zvednutým lesem
+const RY = 1024, RH = 64, RT = 1.25 // rozsahy uložených výšek (m) a barev
 const rnd = (i, j, k) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k, 1274126177); h = Math.imul(h ^ (h >>> 13), 1103515245); return ((h ^ (h >>> 16)) >>> 0) / 4294967296 }
 
 /** Větev smrku (vlevo) a chomáč listí (vpravo), kresleno na plátno. */
@@ -96,185 +104,312 @@ function treeGeometry(kind, dense = 1) {
 }
 
 const FR = 4, PX = 256, HALF = 0.56 // snímků (0°, 30°, 60°, 90°), rozlišení, polovina záběru
+// barva kresby je skoro jen odstín jasu → ukládá se jas a zbytek textury nese normálu
+const HUE = ['0.42, 1.0, 0.29', '0.534, 1.0, 0.15']
 
-/** Předkreslí oba stromy ze čtyř výšek: barva s průhledností a normály. */
+/** Předkreslí oba stromy ze čtyř výšek: R = jas, GB = normála, A = krytí. */
 function bakeImpostors(renderer, geos, map) {
-  const make = srgb => new THREE.WebGLRenderTarget(PX * FR, PX * 2, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace, anisotropy: 4 })
-  const out = [make(true), make(false)]
+  const rt = new THREE.WebGLRenderTarget(PX * FR, PX * 2, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, colorSpace: THREE.SRGBColorSpace })
   const cam = new THREE.OrthographicCamera(-HALF, HALF, HALF, -HALF, 0.1, 10)
-  const old = { rt: renderer.getRenderTarget(), c: renderer.getClearColor(new THREE.Color()), a: renderer.getClearAlpha(), tm: renderer.toneMapping }
+  const old = { rt: renderer.getRenderTarget(), c: renderer.getClearColor(new THREE.Color()), a: renderer.getClearAlpha(), tm: renderer.toneMapping, ac: renderer.autoClear }
   renderer.toneMapping = THREE.NoToneMapping
-  out.forEach((rt, pass) => {
-    const mat = new THREE.ShaderMaterial({
-      side: THREE.DoubleSide, vertexColors: true, uniforms: { map: { value: map } },
-      vertexShader: 'varying vec2 vUv; varying vec3 vN, vC; void main(){ vUv = uv; vC = color; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `varying vec2 vUv; varying vec3 vN, vC; uniform sampler2D map; void main(){ vec4 t = texture2D(map, vUv); if (t.a < 0.4) discard; ${pass ? 'gl_FragColor = vec4(normalize(vN) * 0.5 + 0.5, 1.0);' : 'gl_FragColor = vec4(t.rgb * vC, 1.0);\n#include <colorspace_fragment>'} }`,
-    })
-    renderer.setRenderTarget(rt); renderer.setClearColor(pass ? 0x8080ff : 0x000000, 0); renderer.clear()
-    geos.forEach((g, k) => {
-      const sc = new THREE.Scene(); sc.add(new THREE.Mesh(g, mat))
-      for (let f = 0; f < FR; f++) {
-        const e = f * Math.PI / 6 * 0.9999
-        cam.position.set(0, 0.5 + Math.sin(e) * 4, Math.cos(e) * 4); cam.up.set(0, Math.cos(e), -Math.sin(e)); cam.lookAt(0, 0.5, 0); cam.updateMatrixWorld()
-        rt.viewport.set(f * PX, k * PX, PX, PX); rt.scissor.set(f * PX, k * PX, PX, PX); rt.scissorTest = true
-        renderer.setRenderTarget(rt)
-        const ac = renderer.autoClear; renderer.autoClear = false; renderer.render(sc, cam); renderer.autoClear = ac
-      }
-    })
-    mat.dispose()
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, vertexColors: true, uniforms: { map: { value: map } },
+    vertexShader: 'varying vec2 vUv; varying vec3 vN, vC; void main(){ vUv = uv; vC = color; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec2 vUv; varying vec3 vN, vC; uniform sampler2D map; void main(){ vec4 t = texture2D(map, vUv); if (t.a < 0.4) discard; gl_FragColor = vec4(t.g * vC.g, normalize(vN).xy * 0.5 + 0.5, 1.0); }',
   })
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.autoClear = false
+  geos.forEach((g, k) => {
+    const sc = new THREE.Scene(); sc.add(new THREE.Mesh(g, mat))
+    for (let f = 0; f < FR; f++) {
+      const e = f * Math.PI / 6 * 0.9999
+      cam.position.set(0, 0.5 + Math.sin(e) * 4, Math.cos(e) * 4); cam.up.set(0, Math.cos(e), -Math.sin(e)); cam.lookAt(0, 0.5, 0); cam.updateMatrixWorld()
+      rt.viewport.set(f * PX, k * PX, PX, PX); rt.scissor.set(f * PX, k * PX, PX, PX); rt.scissorTest = true
+      renderer.setRenderTarget(rt); renderer.render(sc, cam)
+    }
+  })
+  mat.dispose(); renderer.autoClear = old.ac
   renderer.setRenderTarget(old.rt); renderer.setClearColor(old.c, old.a); renderer.toneMapping = old.tm
-  return out
+  return rt.texture
 }
+
+/** Kam v každém snímku strom doopravdy sahá: půlšířka, dolů, nahoru (ve výškách stromu). */
+function boxes(geos) {
+  return geos.flatMap(g => Array.from({ length: FR }, (_, f) => {
+    const p = g.attributes.position.array, c = Math.cos(f * Math.PI / 6), s = Math.sin(f * Math.PI / 6), b = new THREE.Vector3()
+    for (let i = 0; i < p.length; i += 3) { const v = (p[i + 1] - 0.5) * c - p[i + 2] * s; b.set(Math.max(b.x, Math.abs(p[i])), Math.max(b.y, -v), Math.max(b.z, v)) }
+    return b
+  }))
+}
+
+// Kolik stromů v dálce d zbývá (podíl) — stejně v shaderu i při počítání, kolik jich kreslit.
+const FADE = 0.12 // v jakém rozmezí strom dorůstá
+const keepAt = (d, thin, far) => Math.max(1, d / thin) ** -1.2 * (1 - smooth01((d / far - 0.85) / 0.15))
+const PLACE = /* glsl */`
+attribute vec4 aPos, aTint, aInfo; // místo a výška | barva | pořadí, listnáč, schovaný spodek, náhoda
+uniform vec4 uNear; // odkud se měří vzdálenost, do jaké dálky jsou stromy prostorové
+vec3 treeBase() { return modelMatrix[3].xyz + (aPos.xyz - vec3(0.5, 0.0, 0.5)) * vec3(${CH}.0, ${RY}.0, ${CH}.0); }
+float treeH() { return aPos.w * ${RH}.0; }
+bool isNear(vec3 b, float h) { return distance(b + vec3(0.0, h * 0.5, 0.0), uNear.xyz) < uNear.w * (0.85 + 0.15 * aInfo.w); } // přechod je rozptýlený, ne kruh`
+
+const farVertex = p => /* glsl */`
+#include <common>
+#define ENVMAP_TYPE_CUBE_UV
+#define CUBEUV_TEXEL_WIDTH ${(1 / (3 * Math.max(p.envMapCubeUVHeight / 4, 112))).toFixed(9)}
+#define CUBEUV_TEXEL_HEIGHT ${(1 / p.envMapCubeUVHeight).toFixed(9)}
+#define CUBEUV_MAX_MIP ${(Math.log2(p.envMapCubeUVHeight) - 2).toFixed(1)}
+#include <cube_uv_reflection_fragment>
+uniform sampler2D envMap; uniform float envMapIntensity;
+uniform float uFar, uThin, uPx; uniform vec3 uBox[${FR * 2}];
+flat varying vec3 vL; flat varying vec4 vTint, vF, vG; varying vec3 vAmb, vUvY;
+${GLSL_LIGHT}
+${PLACE}
+void main() {
+  gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // nekreslit
+  vec3 b = treeBase(); float h = treeH(), d = distance(b + vec3(0.0, h * 0.5, 0.0), uCam);
+  float k = pow(max(1.0, d / uThin), -1.2), keep = k * (1.0 - smoothstep(0.85, 1.0, d / uFar));
+  float grow = min(1.0, (keep * ${(1 + FADE).toFixed(2)} - aInfo.x) / ${FADE});
+  if (grow <= 0.0 || isNear(b, h)) return;
+  h *= grow;
+  vec3 c = b + vec3(0.0, h * 0.5, 0.0), to = normalize(uCam - c);
+  vec3 r = normalize(cross(vec3(0.0, 1.0, 0.0), to) + vec3(1e-5, 0.0, 0.0)), up = cross(to, r);
+  // dva sousední snímky podle výšky pohledu, většinou stačí jeden
+  float fr = clamp(asin(clamp(to.y, 0.0, 1.0)) / 0.5236, 0.0, 2.999), f = floor(fr), m = smoothstep(0.25, 0.75, fr - f);
+  if (m >= 1.0) { f += 1.0; m = 0.0; }
+  int id = int(f) + (aInfo.y > 0.5 ? ${FR} : 0);
+  float px = d * uPx / projectionMatrix[1][1] / h; // bod obrazovky ve výškách stromu
+  vec3 box = min((m > 0.0 ? max(uBox[id], uBox[id + 1]) : uBox[id]) + px * 0.7, vec3(${HALF}));
+  // celý strom se posune ke kameře po paprsku pohledu: shora je vidět vršek koruny, ne řez v půlce výšky
+  float lift = 0.38 * to.y;
+  float low = max(-box.y, (aInfo.z / grow - 0.5 - lift * to.y) / max(up.y, 0.02)); // spodek pod zvednutým lesem
+  if (low >= box.z) return;
+  vec2 v = vec2(position.x * box.x, position.y < 0.0 ? low : box.z), q = v * ${(0.5 / HALF).toFixed(5)} + 0.5;
+  float side = aInfo.w > 0.5 ? -1.0 : 1.0; q.x = (q.x - 0.5) * side + 0.5;
+  vec3 P = c + (r * v.x * pow(k, -0.33) + up * v.y) * h;
+  P += normalize(uCam - P) * lift * h;
+  gl_Position = projectionMatrix * viewMatrix * vec4(P, 1.0);
+  float lod = px * ${(PX / 2 / HALF).toFixed(1)}; // bodů obrázku na bod obrazovky
+  vF = vec4(m, clamp(log2(lod) - 0.6, 0.0, 5.0), 0.42 / (1.0 + 0.32 * min(lod * 0.5, 8.0)), aInfo.y);
+  vUvY = vec3((f + q.x) / ${FR}.0, (aInfo.y + q.y) * 0.5, q.y);
+  // stín mraků a krajiny je na celém stromě stejný, světlo oblohy se mění jen zvolna
+  float sun = cloudShade(c) * landShade(c + vec3(uSunDir.x, 0.0, uSunDir.z) * 14.0);
+  vG = vec4(sun, 0.3 * pow(max(0.0, -dot(to, uSunDir)), 3.0), snowAt(b.y + h * 0.5, 1.0, 0.5), side);
+  vL = vec3(dot(uSunDir, r), dot(uSunDir, up), dot(uSunDir, to));
+  vAmb = textureCubeUV(envMap, normalize(r * position.x * 0.45 + up * position.y * 0.45 + to * 0.8 + vec3(0.0, 0.3, 0.0)), 1.0).rgb * envMapIntensity;
+  vTint = vec4(aTint.rgb * ${RT} * (aInfo.y > 0.5 ? vec3(${HUE[1]}) : vec3(${HUE[0]})), to.y);
+}`
+const farFragment = /* glsl */`
+#include <common>
+struct DirectionalLight { vec3 direction; vec3 color; };
+uniform DirectionalLight directionalLights[NUM_DIR_LIGHTS];
+uniform sampler2D uAtlas;
+flat varying vec3 vL; flat varying vec4 vTint, vF, vG; varying vec3 vAmb, vUvY;
+void main() {
+  vec4 t = textureLod(uAtlas, vUvY.xy, vF.y);
+  if (vF.x > 0.0) t = mix(t, textureLod(uAtlas, vUvY.xy + vec2(${(1 / FR).toFixed(2)}, 0.0), vF.y), vF.x);
+  if (t.a < vF.z) discard;
+  t.rgb /= max(t.a, 0.05);
+  vec3 alb = vTint.rgb * t.r;
+  alb = mix(alb, vec3(0.115, 0.095, 0.08) * (0.4 + 2.2 * t.r), vG.z * vF.w); // v zimě listnáče bez listí
+  alb = mix(alb, vec3(0.56, 0.60, 0.66), vG.z * (0.05 + 0.5 * smoothstep(0.35, 0.95, vUvY.z) * smoothstep(0.06, 0.3, t.r)) * (1.0 - 0.55 * vF.w));
+  // listí není hladká koule: okraj koruny nesmí zčernat
+  vec2 n = t.gb * 2.0 - 1.0; n.x *= vG.w;
+  vec3 N = vec3(n * 0.62, sqrt(max(0.0, 1.0 - dot(n, n))) * 0.6 + 0.4);
+  N = normalize(N + 0.3 * vec3(0.0, sqrt(1.0 - vTint.w * vTint.w), vTint.w));
+  float ndl = max(0.0, dot(N, vL)) * RECIPROCAL_PI;
+  float sun = vG.x * mix(0.4, 1.0, smoothstep(0.25, 0.85, vUvY.z)); // spodek koruny stíní sousedi
+  // 0,018 = odlesk drsného povrchu; dohromady vyjde totéž co MeshStandardMaterial, jen bez pěti čtení textur
+  vec3 amb = vAmb * alb;
+  amb = mix(dot(amb, vec3(0.3, 0.6, 0.1)) * vec3(1.06, 1.0, 0.9), amb, 0.4) + vAmb * 0.018;
+  gl_FragColor = vec4(directionalLights[0].color * sun * (alb * (ndl + vG.y) + ndl * 0.018) + amb, 1.0);
+}`
 
 export class Trees {
   constructor(scene, world, renderer) { // world = Land
-    this.scene = scene; this.world = world; this.radius = 2400; this.nearR = 130
-    this.chunks = new Map(); this.free = []
+    this.world = world; this.renderer = renderer; this.radius = 2400; this.nearR = 130
+    this.chunks = new Map(); this.todo = []; this.job = null
+    this.at = new THREE.Vector3(1e9, 0, 0) // odkud se naposled hledalo, které bloky chybí
+    scene.add(this.group = new THREE.Group(), this.nearGroup = new THREE.Group())
+    this.near = [this.nearGroup]
     const map = foliageTexture()
     this.geos = [treeGeometry(0), treeGeometry(1)]
-    const baked = this.baked = bakeImpostors(renderer, this.geos, map), [col, nor] = baked.map(o => o.texture)
-    this.map = map
-    this.uNear = { value: new THREE.Vector4(0, 0, 0, 0) }; this.uFar = { value: 2400 }
+    this.uNear = { value: new THREE.Vector4(0, 0, 0, 0) }; this.uFar = { value: 2400 }; this.uThin = { value: 500 }; this.uPx = { value: 0.002 }
 
-    // ── vzdálené stromy ──
+    // ── vzdálené stromy ── z MeshStandardMaterial zbylo jen napojení na slunce a oblohu
     this.quad = new THREE.PlaneGeometry(2, 2)
-    this.farMat = lit(new THREE.MeshStandardMaterial({ roughness: 1, alphaTest: 0.42 }), {
-      key: 'treefar', ownPosition: true, back: 0.3, uniforms: { uCol: { value: col }, uNor: { value: nor }, uNear: this.uNear, uFar: this.uFar },
-      land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 14.0) * mix(0.4, 1.0, smoothstep(0.25, 0.85, vQ.y))', // spodek koruny stíní sousedi
-      vertHead: 'attribute vec4 aPos; attribute vec4 aTint; uniform vec3 uCam; uniform vec4 uNear; uniform float uFar; varying vec3 vTint; varying vec4 vFr; varying vec2 vQ;',
-      head: 'uniform sampler2D uCol, uNor; varying vec3 vTint; varying vec4 vFr; varying vec2 vQ;',
-      patch(sh) {
-        sh.vertexShader = sh.vertexShader
-          .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
-          .replace('#include <begin_vertex>', /* glsl */`
-            float d = distance(aPos.xyz, uCam);
-            float h = aPos.w * mix(1.0, ${CANOPY_LIFT}, smoothstep(uFar * 0.7, uFar, d));
-            float hide = step(distance(aPos.xz, uNear.xy), uNear.z) + step(uFar, d);
-            vec3 c = aPos.xyz + vec3(0.0, h * 0.5, 0.0), to = normalize(uCam - c);
-            vec3 r = normalize(cross(vec3(0.0, 1.0, 0.0), to) + vec3(1e-5, 0.0, 0.0)), up = cross(to, r);
-            vec3 transformed = c + (r * position.x + up * position.y) * h * ${HALF} * step(hide, 0.5);
-            vWorldP = c + vec3(0.0, position.y * h * 0.4, 0.0);
-            float fr = clamp(asin(clamp(to.y, 0.0, 1.0)) / 0.5236, 0.0, 2.999);
-            vFr = vec4(floor(fr), smoothstep(0.25, 0.75, fract(fr)), aTint.a, 0.0);
-            vQ = position.xy * 0.5 + 0.5; if (fract(aPos.x * 3.7) > 0.5) vQ.x = 1.0 - vQ.x;
-            vTint = aTint.rgb;`)
-        sh.fragmentShader = sh.fragmentShader
-          .replace('#include <map_fragment>', /* glsl */`
-            vec2 q = clamp(vQ, 0.01, 0.99);
-            vec2 q0 = (vec2(vFr.x, vFr.z) + q) / vec2(${FR}.0, 2.0), q1 = q0 + vec2(1.0 / ${FR}.0, 0.0);
-            vec4 tc = mix(texture2D(uCol, q0, -0.6), texture2D(uCol, q1, -0.6), vFr.y);
-            float lod = clamp(float(textureSize(uCol, 0).x) * length(dFdx(q0)) * 0.5, 0.0, 8.0);
-            diffuseColor = vec4(tc.rgb / max(tc.a, 0.05) * vTint, tc.a * (1.0 + lod * 0.32));
-            float sn = snowAt(vWorldP.y, 1.0, 0.5);
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.115, 0.095, 0.08) * (0.4 + 2.2 * tc.g), sn * vFr.z); // v zimě listnáče bez listí
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.56, 0.60, 0.66), sn * (0.05 + 0.5 * smoothstep(0.35, 0.95, q.y) * smoothstep(0.06, 0.3, tc.g)) * (1.0 - 0.55 * vFr.z));`)
-          .replace('#include <normal_fragment_maps>', /* glsl */`
-            vec3 tn = mix(texture2D(uNor, q0), texture2D(uNor, q1), vFr.y).xyz * 2.0 - 1.0;
-            // listí není hladká koule: okraj koruny nesmí zčernat
-            normal = normalize(vec3(tn.xy * 0.62, max(tn.z, 0.0) * 0.6 + 0.4) + (viewMatrix * vec4(0.0, 0.3, 0.0, 0.0)).xyz);`)
-      },
-    })
+    this.farMat = new THREE.MeshStandardMaterial()
+    const uniforms = { uAtlas: { value: bakeImpostors(renderer, this.geos, map) }, uBox: { value: boxes(this.geos) }, uNear: this.uNear, uFar: this.uFar, uThin: this.uThin, uPx: this.uPx }
+    this.farMat.onBeforeCompile = sh => { Object.assign(sh.uniforms, U, uniforms); sh.vertexShader = farVertex(sh); sh.fragmentShader = farFragment }
+    this.farMat.customProgramCacheKey = () => 'treefar'
 
     // ── blízké stromy ──
+    const stand = sh => { // posadit strom na místo, otočit a dát mu šířku
+      sh.uniforms.uNear = this.uNear
+      sh.vertexShader = PLACE + '\n' + sh.vertexShader
+        .replace('void main() {', 'void main() {\n vec3 tb = treeBase(); float th = treeH(), ta = aInfo.w * 6.2832; mat2 tr = mat2(cos(ta), -sin(ta), sin(ta), cos(ta));')
+        .replace('#include <begin_vertex>', /* glsl */`
+          vec3 transformed = position * th; transformed.xz = tr * transformed.xz * (0.88 + 0.25 * fract(aInfo.w * 7.3));
+          transformed = tb - modelMatrix[3].xyz + (isNear(tb, th) ? transformed : vec3(0.0));`)
+        .replace('#include <defaultnormal_vertex>', 'objectNormal.xz = tr * objectNormal.xz;\n#include <defaultnormal_vertex>')
+        .replace('#include <color_vertex>', `#include <color_vertex>\n vColor.rgb *= aTint.rgb * ${RT};`)
+    }
     this.nearMat = lit(new THREE.MeshStandardMaterial({ map, alphaTest: 0.4, vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }), {
       key: 'treenear', back: 0.3, land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 8.0)',
       patch(sh) { // plochy listí mají světlo podle tvaru koruny, ne podle natočení
+        stand(sh)
         sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.66, 0.72), snowAt(vWorldP.y, 1.0, 0.5) * 0.62 * smoothstep(-0.1, 0.8, (vec4(normal, 0.0) * viewMatrix).y));')
       },
     })
-    this.near = this.geos.map(gg => {
-      const m = new THREE.InstancedMesh(gg, this.nearMat, MAX)
-      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3)
-      m.count = 0; m.castShadow = m.receiveShadow = true; m.frustumCulled = false
-      scene.add(m); return m
-    })
-    this.nearPos = new THREE.Vector3(1e9, 0, 0)
+    this.castMat = new THREE.MeshDepthMaterial({ map, alphaTest: 0.4 })
+    this.castMat.onBeforeCompile = stand; this.castMat.customProgramCacheKey = () => 'treecast'
     this.block = [] // místa bez stromů (dráha): {x, z, dx, dz, a, b}
   }
 
-  setQuality(radius, nearR) { this.radius = radius; this.nearR = nearR; this.uFar.value = radius; this.nearPos.x = 1e9 }
+  setQuality(radius, nearR) { this.radius = this.uFar.value = radius; this.uThin.value = radius * 0.22; this.nearR = nearR; this.at.x = 1e9 }
 
-  _make(i0, j0) {
-    const w = this.world, n = Math.round(CH / STEP), st = CH / n, pos = [], tint = [], c = [0, 0, 0]
-    const X0 = i0 * CH, Z0 = j0 * CH
-    let lo = Infinity, hi = -Infinity
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      const a = i0 * n + i, b = j0 * n + j
-      const x = X0 + (i + 0.12 + 0.76 * rnd(a, b, 1)) * st, z = Z0 + (j + 0.12 + 0.76 * rnd(a, b, 2)) * st
-      const t = w.trees(x, z)
-      if (t < 2.6) continue
-      if (this.block.some(k => { const u = x - k.x, v = z - k.z; return Math.abs(u * k.dx + v * k.dz) < k.a && Math.abs(u * k.dz - v * k.dx) < k.b })) continue
+  /** Vysadit blok; po každém řádku se vrátí, ať se práce dá rozložit do víc snímků. */
+  *_make(i0, j0) {
+    const w = this.world, X0 = i0 * CH, Z0 = j0 * CH, W = N + 2 * M, c = [0, 0, 0]
+    // napřed výška zvednutého povrchu i kousek za okrajem bloku
+    const top = new Float32Array(W * W).fill(-1e9), px = new Float32Array(W * W), pz = new Float32Array(W * W), py = new Float32Array(W * W), pt = new Float32Array(W * W)
+    let lo = Infinity, hi = -Infinity, n = 0
+    for (let j = 0; j < W; j++) {
+      for (let i = 0; i < W; i++) {
+        const a = i0 * N + i - M, b = j0 * N + j - M, q = j * W + i
+        const x = px[q] = X0 + (i - M + 0.12 + 0.76 * rnd(a, b, 1)) * ST, z = pz[q] = Z0 + (j - M + 0.12 + 0.76 * rnd(a, b, 2)) * ST, t = w.trees(x, z)
+        if (t < 2.6) continue
+        const y = py[q] = w.ground(x, z) - 0.2
+        top[q] = y + t * CANOPY_LIFT * smooth01((t - 3) / 7)
+        if (i < M || j < M || i >= N + M || j >= N + M) continue
+        if (this.block.some(k => { const u = x - k.x, v = z - k.z; return Math.abs(u * k.dx + v * k.dz) < k.a && Math.abs(u * k.dz - v * k.dx) < k.b })) continue
+        pt[q] = t; n++; lo = Math.min(lo, y); hi = Math.max(hi, y)
+      }
+      yield
+    }
+    if (!n) return { mesh: null }
+    // pořadí, v jakém stromy s dálkou mizí: rovnoměrně po ploše, ať nevznikají díry
+    const order = new Float64Array(n)
+    for (let q = 0, k = 0; q < W * W; q++) if (pt[q]) { const a = i0 * N + q % W, b = j0 * N + (q / W | 0), f = a * 0.7548776662 + b * 0.569840291; order[k++] = Math.floor(((f - Math.floor(f)) * 0.8 + 0.2 * rnd(a, b, 6)) * 1e6) * 4096 + q }
+    order.sort()
+    const pos = new Uint16Array(n * 4), tint = new Uint8Array(n * 4), info = new Uint8Array(n * 4)
+    for (let k = 0; k < n; k++) {
+      if (k % 64 === 63) yield
+      const q = order[k] % 4096, i = q % W, j = q / W | 0, a = i0 * N + i - M, b = j0 * N + j - M, x = px[q], z = pz[q], t = pt[q], o = k * 4
       const con = w.conifer(x, z), leaf = rnd(a, b, 3) > con * 1.25 - 0.08 ? 1 : 0
       const h = Math.min(38, t * (0.98 + 0.34 * rnd(a, b, 4))) + 0.8
       w.tint(x, z, c)
       { const g = (c[0] + 2 * c[1] + c[2]) / 4; for (let q = 0; q < 3; q++) c[q] = g + (c[q] - g) * 0.7 }
       const l = (c[0] + c[1] * 2 + c[2]) / 4 + 1, v = 0.82 + 0.4 * rnd(a, b, 5), lum = Math.min(1.6, Math.max(0.75, l / 62)) * v
       // z fotky jen odstín a trochu jasu; jehličnany do modra, listnáče do žluta
-      const m = lum * (leaf ? 0.37 : 0.53)
-      tint.push(m * (0.55 + 0.45 * c[0] / l) * (leaf ? 0.86 : 0.86), m * (0.55 + 0.45 * c[1] / l) * (leaf ? 0.82 : 0.9), m * (0.55 + 0.45 * c[2] / l) * (leaf ? 1.2 : 0.76), leaf)
-      const y = w.ground(x, z) - 0.2
-      pos.push(x, y, z, h); lo = Math.min(lo, y); hi = Math.max(hi, y + h)
+      const m = lum * (leaf ? 0.37 : 0.53) * 255 / RT, C = u => m * (0.55 + 0.45 * u / l)
+      tint[o] = Math.min(255, C(c[0]) * 0.86); tint[o + 1] = Math.min(255, C(c[1]) * (leaf ? 0.82 : 0.9)); tint[o + 2] = Math.min(255, C(c[2]) * (leaf ? 1.2 : 0.76))
+      let s = Infinity
+      for (let v = -M; v <= M; v++) for (let u = -M; u <= M; u++) s = Math.min(s, top[q + v * W + u])
+      pos[o] = (x - X0) / CH * 65535; pos[o + 1] = (py[q] - lo) / RY * 65535; pos[o + 2] = (z - Z0) / CH * 65535; pos[o + 3] = h / RH * 65535
+      info[o] = k / n * 255; info[o + 1] = leaf * 255; info[o + 2] = Math.max(0, Math.min(1, (s - 1 - py[q]) / h)) * 255; info[o + 3] = rnd(a, b, 7) * 255
     }
-    if (!pos.length) return { mesh: null }
-    const g = new THREE.InstancedBufferGeometry()
-    g.index = this.quad.index; g.setAttribute('position', this.quad.attributes.position); g.setAttribute('uv', this.quad.attributes.uv); g.setAttribute('normal', this.quad.attributes.normal)
-    g.setAttribute('aPos', new THREE.InstancedBufferAttribute(new Float32Array(pos), 4))
-    g.setAttribute('aTint', new THREE.InstancedBufferAttribute(new Float32Array(tint), 4))
-    g.instanceCount = pos.length / 4
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(X0 + CH / 2, (lo + hi) / 2, Z0 + CH / 2), Math.hypot(CH * 0.72, (hi - lo) / 2 + 10))
-    const mesh = new THREE.Mesh(g, this.farMat)
-    this.scene.add(mesh)
-    return { mesh, pos, tint }
+    const c0 = { i: i0, j: j0, n, lo, hi: hi + 40, pos, tint, info, cells: null }
+    c0.mesh = this._mesh(c0, this.quad, pos, tint, info, new THREE.Sphere(new THREE.Vector3(0, (hi - lo) / 2 + 12, 0), Math.hypot(CH * 0.72, (hi - lo) / 2 + 24)), this.farMat)
+    this.group.add(c0.mesh)
+    return c0
   }
 
+  /** Tvar + data stromů. Počátek je uprostřed bloku: podle něj three.js řadí odpředu dozadu. */
+  _mesh(c, shape, pos, tint, info, sphere, mat) {
+    const g = new THREE.InstancedBufferGeometry()
+    g.index = shape.index; Object.assign(g.attributes, shape.attributes)
+    g.setAttribute('aPos', new THREE.InstancedBufferAttribute(pos, 4, true)); g.setAttribute('aTint', new THREE.InstancedBufferAttribute(tint, 4, true)); g.setAttribute('aInfo', new THREE.InstancedBufferAttribute(info, 4, true))
+    g.instanceCount = pos.length / 4; g.boundingSphere = sphere
+    const m = new THREE.Mesh(g, mat)
+    m.position.set((c.i + 0.5) * CH, c.lo, (c.j + 0.5) * CH); m.updateMatrix(); m.matrixAutoUpdate = false
+    return m
+  }
+
+  /** Uvolnit jen vlastní data; tvar stromu je společný všem blokům. */
+  _drop(m) {
+    m.removeFromParent()
+    for (const k in m.geometry.attributes) if (k[0] !== 'a') delete m.geometry.attributes[k]
+    m.geometry.index = null; m.geometry.dispose()
+  }
+
+  _remove(c) { if (c.mesh) this._drop(c.mesh); this._clear(c) }
+  _clear(c) { c.cells?.forEach(q => q.meshes?.forEach(m => this._drop(m))); c.cells = null }
+
+  /** Rozdělit stromy bloku do čtverců (pořadí v datech je kvůli ubývání s dálkou promíchané). */
+  _split(c) {
+    const s = SUB / 65536
+    c.cells = Array.from({ length: SUB * SUB }, () => ({ lists: [[], []], meshes: null }))
+    for (let k = 0; k < c.n * 4; k += 4) c.cells[(c.pos[k + 2] * s | 0) * SUB + (c.pos[k] * s | 0)].lists[c.info[k + 1] ? 1 : 0].push(k)
+  }
+
+  /** Prostorové stromy čtverce q: postaví se, až když jsou poprvé potřeba, a pak se už jen zapínají. */
+  _cell(c, q) {
+    return c.cells[q].lists.map((L, t) => {
+      if (!L.length) return null
+      const pick = a => { const o = new a.constructor(L.length * 4); L.forEach((k, i) => { for (let u = 0; u < 4; u++) o[i * 4 + u] = a[k + u] }); return o }
+      const pos = pick(c.pos); let lo = Infinity, hi = 0
+      for (let k = 0; k < pos.length; k += 4) { const y = pos[k + 1] / 65535 * RY; lo = Math.min(lo, y); hi = Math.max(hi, y + pos[k + 3] / 65535 * RH) }
+      const m = this._mesh(c, this.geos[t], pos, pick(c.tint), pick(c.info), new THREE.Sphere(new THREE.Vector3(((q % SUB) + 0.5) * CELL - CH / 2, (lo + hi) / 2, ((q / SUB | 0) + 0.5) * CELL - CH / 2), Math.hypot(CELL * 0.71 + 5, (hi - lo) / 2)), this.nearMat)
+      m.castShadow = m.receiveShadow = true; m.customDepthMaterial = this.castMat
+      this.nearGroup.add(m)
+      return m
+    }).filter(Boolean)
+  }
+
+  /** Které bloky chybí nebo jsou zastaralé, od nejbližšího; vzdálené zahodit. */
+  _plan(cam) {
+    this.at.copy(cam); this.todo.length = 0
+    const ci = Math.floor(cam.x / CH), cj = Math.floor(cam.z / CH), R = Math.ceil(this.radius / CH) + 1
+    const agl = cam.y - this.world.ground(cam.x, cam.z), reach = Math.sqrt(Math.max(0, this.radius ** 2 - Math.max(0, agl - 200) ** 2)) // z výšky se kruh zmenší
+    if (reach > 0) for (let j = cj - R; j <= cj + R; j++) for (let i = ci - R; i <= ci + R; i++) {
+      const d = Math.hypot((i + 0.5) * CH - cam.x, (j + 0.5) * CH - cam.z)
+      if (d > reach + CH * 0.85) continue
+      const c = this.chunks.get(key(i, j))
+      if (!c || c.stale) this.todo.push([c ? d + 300 : d, i, j]) // chybějící mají přednost před přesazením
+    }
+    this.todo.sort((a, b) => b[0] - a[0])
+    for (const [k, c] of this.chunks) if (Math.hypot((c.i + 0.5) * CH - cam.x, (c.j + 0.5) * CH - cam.z) > this.radius + CH * 3) { this._remove(c); this.chunks.delete(k) }
+  }
+
+  /** @param budget 2 = za letu (nejvýš pár milisekund na snímek), víc = za menu */
   update(cam, budget = 2) {
-    const ci = Math.floor(cam.x / CH), cj = Math.floor(cam.z / CH), R = Math.ceil(this.radius / CH)
-    const agl = cam.y - this.world.ground(cam.x, cam.z)
-    const reach = Math.sqrt(Math.max(0, this.radius ** 2 - agl ** 2)) // z výšky se kruh zmenší
-    const todo = []
-    if (reach > 0) for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
-      const d = Math.hypot((ci + i + 0.5) * CH - cam.x, (cj + j + 0.5) * CH - cam.z)
-      if (d > reach + CH * 0.7) continue
-      const key = (ci + i) + ',' + (cj + j), c = this.chunks.get(key)
-      if (!c || c.stale) todo.push([c ? d + 300 : d, key, ci + i, cj + j]) // chybějící mají přednost před přesazením
+    if (this.at.distanceToSquared(cam) > 1600) this._plan(cam)
+    const t0 = performance.now(), lim = budget < 5 ? 1.5 : 25
+    while ((this.job || this.todo.length) && performance.now() - t0 < lim) {
+      if (!this.job) { const [, i, j] = this.todo.pop(); this.job = { i, j, run: this._make(i, j) } }
+      const r = this.job.run.next()
+      if (!r.done) continue
+      const { i, j } = this.job, k = key(i, j), old = this.chunks.get(k); if (old) this._remove(old)
+      this.chunks.set(k, { ...r.value, i, j }); this.job = null
     }
-    todo.sort((a, b) => a[0] - b[0])
-    const t0 = performance.now()
-    for (const [, key, i, j] of todo.slice(0, budget)) {
-      if (budget < 5 && performance.now() - t0 > 2.5) break // za letu nejvýš pár milisekund na snímek
-      const old = this.chunks.get(key); if (old?.mesh) { this.scene.remove(old.mesh); old.mesh.geometry.dispose(); this.nearPos.x = 1e9 }
-      this.chunks.set(key, { ...this._make(i, j), i, j })
+
+    this.uPx.value = 2 / this.renderer.domElement.height; this.uNear.value.set(cam.x, cam.y, cam.z, this.nearR)
+    const far = this.radius, thin = this.uThin.value
+    for (const c of this.chunks.values()) {
+      if (!c.mesh) continue
+      const x = cam.x - c.i * CH, z = cam.z - c.j * CH, d = Math.hypot(out(x, 0, CH), out(cam.y, c.lo, c.hi), out(z, 0, CH))
+      if (c.mesh.visible = d < far) c.mesh.geometry.instanceCount = Math.min(c.n, Math.ceil(c.n * (keepAt(d, thin, far) * (1 + FADE) + 0.004)) + 1)
+      if (d < this.nearR && !c.cells) this._split(c)
+      if (d > this.nearR + CH) this._clear(c)
+      for (let q = 0; c.cells && q < SUB * SUB; q++) {
+        const a = (q % SUB) * CELL, b = (q / SUB | 0) * CELL, e = c.cells[q]
+        const on = d < this.nearR && Math.hypot(out(x, a, a + CELL), out(cam.y, c.lo, c.hi), out(z, b, b + CELL)) < this.nearR
+        if (on) e.meshes ??= this._cell(c, q)
+        e.meshes?.forEach(m => { m.visible = on })
+      }
     }
-    for (const [key, c] of this.chunks) {
-      const d = Math.hypot((c.i + 0.5) * CH - cam.x, (c.j + 0.5) * CH - cam.z)
-      if (d > this.radius + CH * 3) { if (c.mesh) { this.scene.remove(c.mesh); c.mesh.geometry.dispose() } this.chunks.delete(key) } else if (c.mesh) c.mesh.visible = d < reach + CH
-    }
-    if (this.nearPos.distanceTo(cam) > this.nearR * 0.12) this._near(cam, agl)
-    return todo.length <= budget
+    return !this.job && !this.todo.length
   }
 
   /** Krajina se v obdélníku změnila (null = všude) → stromy se tam přesadí. */
-  changed(r, keep) { for (const c of this.chunks.values()) if (touched(r, keep, c.i * CH, c.j * CH, (c.i + 1) * CH, (c.j + 1) * CH)) c.stale = true }
-
-  _near(cam, agl) {
-    this.nearPos.copy(cam)
-    const R = agl > this.nearR + 40 ? 0 : this.nearR, n = [0, 0], m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), s = new THREE.Vector3()
-    this.uNear.value.set(cam.x, cam.z, R, 0)
-    const list = []
-    if (R) for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-      const c = this.chunks.get(Math.floor(cam.x / CH + i) + ',' + Math.floor(cam.z / CH + j))
-      if (!c?.mesh) continue
-      for (let k = 0; k < c.pos.length; k += 4) { const d = Math.hypot(c.pos[k] - cam.x, c.pos[k + 2] - cam.z); if (d <= R) list.push([d, c, k]) }
-    }
-    if (list.length > MAX) { // víc, než se vejde: blízkou zónu zmenšit, ať nevznikne prázdné místo
-      list.sort((a, b) => a[0] - b[0]); this.uNear.value.z = list[MAX][0] - 1e-3; list.length = MAX
-    }
-    for (const [, c, k] of list) {
-      const t = c.tint[k + 3], h = c.pos[k + 3], me = this.near[t], a = rnd(k, c.i, c.j) * 6.283, w = h * (0.88 + 0.25 * rnd(k, c.j, c.i))
-      m.compose(p.set(c.pos[k], c.pos[k + 1], c.pos[k + 2]), q.setFromAxisAngle(up, a), s.set(w, h, w))
-      me.setMatrixAt(n[t], m); me.instanceColor.setXYZ(n[t]++, c.tint[k], c.tint[k + 1], c.tint[k + 2])
-    }
-    this.near.forEach((me, t) => { me.count = n[t]; me.instanceMatrix.needsUpdate = me.instanceColor.needsUpdate = true })
+  changed(r, keep) {
+    const hit = (i, j) => touched(r, keep, i * CH, j * CH, (i + 1) * CH, (j + 1) * CH)
+    for (const c of this.chunks.values()) if (hit(c.i, c.j)) c.stale = true
+    if (this.job && hit(this.job.i, this.job.j)) this.job = null
+    this.at.x = 1e9
   }
 }
+
+const key = (i, j) => (i + 4096) * 8192 + j + 4096
+/** O kolik je v mimo rozsah a–b. */
+const out = (v, a, b) => Math.max(0, a - v, v - b)
