@@ -100,7 +100,7 @@ export function readRoofs(px, n, { x0, z0, sx, sz }, houses) {
       if (m && Math.abs(c[0] - m[0]) + Math.abs(c[1] - m[1]) + Math.abs(c[2] - m[2]) < 34) return // to je spíš ještě střecha
       const L3 = c.map(v => LIN[v])
       if (L3[0] > L3[2] * 2.1) return // tak syté omítky nejsou, je to druhá půlka střechy
-      const l = L3[0] * 0.3 + L3[1] * 0.6 + L3[2] * 0.1, to = Math.min(0.74, Math.max(0.36, l * 1.75)), sat = L3[2] > L3[0] ? 0.55 : 1.15
+      const l = L3[0] * 0.3 + L3[1] * 0.6 + L3[2] * 0.1, to = Math.min(0.64, Math.max(0.3, l * 1.5)), sat = L3[2] > L3[0] ? 0.8 : 2.1 // slunce omítku na snímku vybělí
       const o = res[q] = L3.map(v => Math.min(0.86, Math.max(0.05, to * (1 + (v / l - 1) * sat))))
       if (o[0] >= o[2]) { o[2] = Math.min(o[2], o[1] * 1.02); o[1] = Math.max(o[1], (o[0] + o[2]) / 2) } // stín na snímku táhne omítky do fialova
       found.push(q)

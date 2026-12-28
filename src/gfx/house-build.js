@@ -36,14 +36,15 @@ const KIND = {
 const mix = o => { const a = []; for (const [k, n] of o) for (let i = 0; i < n; i++) a.push(k); return a }
 const HOUSE = mix([[T.hladky, 5], [T.sambrany, 4], [T.brizolit, 5], [T.cihla, 2], [T.moderni, 4], [T.drevo, 3], [T.roubenka, 1], [T.stary, 4]])
 const TOWN = mix([[T.klasicky, 5], [T.secese, 4], [T.obchod, 5], [T.cinzak, 3], [T.funkcni, 2], [T.sambrany, 3], [T.hladky, 2], [T.novy, 2]])
+const CITY = mix([[T.klasicky, 5], [T.secese, 5], [T.funkcni, 3], [T.obchod, 3], [T.sambrany, 2], [T.sklo, 1]])
 const OLD = mix([[T.klasicky, 5], [T.secese, 2], [T.sambrany, 2], [T.obchod, 1]])
 const BLOCK = mix([[T.panel, 3], [T.lodzie, 4], [T.zatepleny, 4], [T.novy, 1]]), OFFICE = mix([[T.sklo, 3], [T.pasy, 4], [T.funkcni, 2]])
 const HALL = mix([[T.plech, 3], [T.sendvic, 4], [T.market, 2], [T.cihla, 1], [T.pasy, 1]])
 
-function kindOf({ church, area, H, flat, long, red }, r) {
+function kindOf({ church, area, H, flat, long, red, city }, r) {
   const L = church ? [T.kostel]
     : area < 48 && H < 5 ? [T.garaz, T.garaz, T.drevo, T.stary]
-      : flat && !red ? (area > 700 && H < 14 ? HALL : H >= 13 ? (long || area < 520 ? BLOCK : OFFICE) : area > 260 ? OFFICE : HOUSE)
+      : city && H > 7 ? CITY : flat && !red ? (area > 700 && H < 14 ? HALL : H >= 13 ? (long || area < 520 ? BLOCK : OFFICE) : area > 260 ? OFFICE : HOUSE)
         : flat ? OLD : H > 8.6 && area > 130 ? TOWN : HOUSE
   return L[Math.floor(r * L.length) % L.length]
 }
@@ -130,6 +131,38 @@ function measure(o, p, cx, cz) {
   return { h, low, rgb }
 }
 
+/**
+ * Vnitřní obrys šikmé střechy pro libovolný půdorys: každá strana se posune dovnitř o d,
+ * společné zdi se sousedem zůstanou. @returns { d, rings: [{ q, to, party }] } | null, když se nevejde
+ */
+function slopes(rings, neighbour) {
+  const E = rings.map(q => q.map((a, i) => { const b = q[(i + 1) % q.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = (b[1] - a[1]) / L, nz = (a[0] - b[0]) / L; return { a, L, nx, nz, party: neighbour(a, b) } }))
+  const total = E.flat().reduce((s, e) => s + e.L, 0)
+  if (E.flat().every(e => e.party)) return null
+  for (const d of [5, 3.6, 2.4]) {
+    let bad = 0
+    const out = rings.map((q, k) => {
+      const to = q.map((v, i) => {
+        const e = E[k][i], f = E[k][(i + q.length - 1) % q.length], de = e.party ? 0 : d, df = f.party ? 0 : d, det = f.nx * e.nz - f.nz * e.nx
+        if (Math.abs(det) < 0.12) { const m = Math.max(de, df); return [v[0] - e.nx * m, v[1] - e.nz * m] }
+        const x = (de * f.nz - df * e.nz) / det, z = (df * e.nx - de * f.nx) / det, l = Math.hypot(x, z), c = Math.min(1, 2.2 * d / (l || 1))
+        return [v[0] + x * c, v[1] + z * c]
+      })
+      q.forEach((v, i) => { const j = (i + 1) % q.length, e = E[k][i]; if ((to[j][0] - to[i][0]) * -e.nz + (to[j][1] - to[i][1]) * e.nx < 0) bad += e.L })
+      return { q, to, party: E[k].map(e => e.party) }
+    })
+    // každý posunutý bod musí být dost daleko od všech stran, jinak se protilehlé sklony potkaly
+    for (const { to } of out) for (const v of to) {
+      let near = 0
+      if (!inside(rings[0], v[0], v[1])) near = out[0].party.some(Boolean) ? 0 : 1
+      E.forEach(es => es.forEach(e => { const x = v[0] - e.a[0], z = v[1] - e.a[1], t = -x * e.nz + z * e.nx, h = -(x * e.nx + z * e.nz); if (!e.party && e.L > 2 && t > 0 && t < e.L && h > -0.5 && h < d * 0.7) near = 1 }))
+      bad += near * total * 0.05
+    }
+    if (bad < total * 0.12) return { d, rings: out }
+  }
+  return null
+}
+
 function house(out, o, me, sub, taken) {
   const { p, holes, area, cx, cz, osm: osmH, church } = me
   const rnd = hash(cx, cz), r2 = hash(cz + 3, cx), r3 = hash(cx + 11, cz - 5), m = p.length, x0 = p[0][0], z0 = p[0][1], main = out.main[sub], fine = out.fine[sub]
@@ -153,12 +186,18 @@ function house(out, o, me, sub, taken) {
     if (!best || A < best.A) best = s1 - s0 >= t1 - t0 ? { A, ux, uz, mid: (t0 + t1) / 2, w: t1 - t0, s0, s1 } : { A, ux: -uz, uz: ux, mid: -(s0 + s1) / 2, w: s1 - s0, s0: t0, s1: t1 }
   }
   if (!best) return
-  const { ux, uz, w } = best, len = best.s1 - best.s0, red = roof[0] > roof[2] * 1.7
+  const { ux, uz, w } = best, len = best.s1 - best.s0, tiled = roof[0] > roof[2] * 1.55
   const flat = holes.length > 0 || (!church && (w > 17 || area > 900 || H > 24 || (area < 48 && r2 < 0.5)))
-  const kind = kindOf({ church, area, H, flat, long: len > w * 1.9, red }, rnd * 7.31 % 1), [bay, storey, colors, accents, tinted] = KIND[kind]
+  // starý činžák: střecha se sklonem do ulice i do dvora, u souseda bez sklonu, takže řada navazuje
+  const court = holes.map(h => { let A = 0; for (let i = 0; i < h.length; i++) { const a = h[i], b = h[(i + 1) % h.length]; A += a[0] * b[1] - b[0] * a[1] } return A > 0 ? [...h].reverse() : h })
+  // v bloku domů: přisazený k sousedovi a na sekci paneláku moc hluboký nebo členitý
+  const next = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]); return L > 2.4 && taken((a[0] + b[0]) / 2 + (b[1] - a[1]) / L * 0.7, (a[1] + b[1]) / 2 + (a[0] - b[0]) / L * 0.7, me) }
+  const city = !church && H < 40 && area < 3500 && (holes.length > 0 || w > 15.5 || m > 8) && p.some((a, i) => next(a, p[(i + 1) % m]))
+  const mans = flat && !church && area > 90 && H > 6.5 && H < 27 && (tiled || (city && r3 < 0.75)) ? slopes([p, ...court], next) : null, red = tiled || !!mans
+  const kind = kindOf({ church, area, H, flat, long: len > w * 1.9, red, city }, rnd * 7.31 % 1), [bay, storey, colors, accents, tinted] = KIND[kind]
   const wallC = colors[Math.floor(rnd * 997) % colors.length].map(v => v * (0.74 + 0.22 * r2))
-  const rise = flat ? 0 : Math.min(w * (church ? 0.75 : 0.36 + 0.1 * r3), H * 0.62)
-  const yTop = base + Math.max(flat ? 2.6 : rise + 2.2, H + (flat ? 0 : rise * 0.18)), slope = flat ? 0 : rise / (w / 2), yE = yTop - rise
+  const rise = mans ? mans.d * 0.72 : flat ? 0 : Math.min(w * (church ? 0.75 : 0.36 + 0.1 * r3), H * 0.62)
+  const yTop = base + Math.max(flat ? 2.6 : rise + 2.2, H + (flat ? 0 : rise * 0.18)), slope = mans ? 0.72 : flat ? 0 : rise / (w / 2), yE = yTop - rise
   const floors = church ? 4 : Math.max(1, Math.min(60, Math.round((yE - base) / storey))), fh = (yE - base) / floors
   // ozdoby: bílé, krémové, tmavší než zeď, šedé; doplněk podle typu domu
   const code = floors + 64 * accents[Math.floor(r2 * 31) % accents.length] + 1024 * (kind === T.roubenka ? 0 : [0, 0, 1, 1, 2, 3][Math.floor(r3 * 6) % 6])
@@ -178,16 +217,16 @@ function house(out, o, me, sub, taken) {
   const dist = q => -(q[0] - x0) * uz + (q[1] - z0) * ux - best.mid
 
   // ── zdi: celý počet os na každou, sousední sdílejí vrcholy v rohu ──
-  const lid = yE + (flat ? (area > 60 ? 0.35 + 0.5 * r3 : 0.12) : 0), PLAIN = 6
+  const lid = yE + (mans ? 0.05 : flat ? (area > 60 ? 0.35 + 0.5 * r3 : 0.12) : 0), PLAIN = 6
   let blank = 0
   const walls = q => {
     let u = Math.floor(rnd * 4), last = null
     for (let i = 0; i < q.length; i++) {
       const a = q[i], b = q[(i + 1) % q.length], ex = b[0] - a[0], ez = b[1] - a[1], L = Math.hypot(ex, ez); if (L < 0.05) continue
-      const nx = ez / L, nz = -ex / L, next = L > 2.4 && taken((a[0] + b[0]) / 2 + nx * 0.7, (a[1] + b[1]) / 2 + nz * 0.7, me)
-      if (next) blank++
+      const wall = next(a, b)
+      if (wall) blank++
       let A, D, B, C
-      if (next || L < bay * 0.62) { // slepá: kus holé omítky ze štítové vrstvy
+      if (wall || L < bay * 0.62) { // slepá: kus holé omítky ze štítové vrstvy
         const e = (y, z) => V(...y, z)
         A = e([a[0], bot, a[1], W, PLAIN, 8], T.stitOkno); D = e([a[0], lid, a[1], W, PLAIN, 8], T.stitOkno); B = e([b[0], bot, b[1], W, PLAIN, 8], T.stitOkno); C = e([b[0], lid, b[1], W, PLAIN, 8], T.stitOkno); last = null
       } else {
@@ -199,16 +238,32 @@ function house(out, o, me, sub, taken) {
     }
   }
   walls(p)
-  for (const h of holes) { let A = 0; for (let i = 0; i < h.length; i++) { const a = h[i], b = h[(i + 1) % h.length]; A += a[0] * b[1] - b[0] * a[1] } walls(A > 0 ? [...h].reverse() : h) }
+  court.forEach(walls)
 
   const y = d => yTop - Math.abs(d) * slope
   const free = !flat && !church && !blank && m === 4 && area > best.A * 0.93
   const shape = !free ? 0 : r3 < (len < w * 1.3 ? 0.45 : 0.18) ? 2 : r3 > 0.82 ? 1 : 0 // 0 sedlová, 1 polovalba, 2 valba
   const over = flat ? 0 : 0.5, run = Math.hypot(1, slope) // přesah střechy; metrů po spádu na metr do strany
-  const tile = church ? T.bobrovka : flat ? T.lepenka : red ? (rnd < 0.7 ? T.taska : T.bobrovka) : [T.sablony, T.falc, T.taska, T.trapez][Math.floor(r2 * 97) % 4]
+  const tile = church ? T.bobrovka : flat && !mans ? T.lepenka : tiled ? (rnd < 0.7 ? T.taska : T.bobrovka) : [T.sablony, T.falc, T.taska, T.trapez][Math.floor(r2 * 97) % 4]
   const gable = kind === T.drevo || kind === T.roubenka || (H < 8 && r2 < 0.16) ? T.stitDrevo : w > 9 && r2 < 0.6 ? T.stitDva : T.stitOkno
   let roofs = null // co se staví až po zdech, ať mají zdi vrcholy pohromadě
-  if (shape) {
+  if (mans) {
+    const ups = [] // u souseda štítová zeď až nahoru
+    mans.rings.forEach(({ q, to, party }) => q.forEach((a, i) => { const j = (i + 1) % q.length; if (party[i]) ups.push([a, q[j], to[j], to[i]]) }))
+    for (const [a, b, c, d] of ups) face(main, b[1] - a[1], 0, a[0] - b[0], ...[[a, yE], [b, yE], [c, yTop], [d, yTop]].map(([k, yy]) => V(k[0], yy, k[1], W, PLAIN, 8, T.stitOkno)))
+    roofs = () => {
+      const run = Math.hypot(mans.d, rise), top = mans.rings.flatMap(o => o.to), starts = []
+      for (const { q, to, party } of mans.rings) for (let i = 0; i < q.length; i++) {
+        if (party[i]) continue
+        const j = (i + 1) % q.length, a = q[i], b = q[j], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ex = (b[0] - a[0]) / L, ez = (b[1] - a[1]) / L, u = k => (k[0] - a[0]) * ex + (k[1] - a[1]) * ez
+        face(main, 0, 1, 0, V(a[0], yE + 0.04, a[1], RF, 0, run, tile), V(b[0], yE + 0.04, b[1], RF, L, run, tile), V(to[j][0], yTop, to[j][1], RF, u(to[j]), 0, tile), V(to[i][0], yTop, to[i][1], RF, u(to[i]), 0, tile))
+        if (r3 > 0.35) for (let k = 0, n = Math.floor((L - 3) / 4.4); k < n; k++) { const t = L * (k + 0.5) / n; dormer((dt, d) => [a[0] + ex * (t + dt) + ez * (d - mans.d), a[1] + ez * (t + dt) - ex * (d - mans.d)], mans.d, ez, -ex) }
+      }
+      let k = 0; mans.rings.forEach((o, i) => { if (i) starts.push(k); k += o.to.length })
+      const tri = Earcut.triangulate(top.flatMap(q => [q[0] - cx, q[1] - cz]), starts), ids = top.map(q => V(q[0], yTop, q[1], RF, q[0], q[1], T.falc))
+      for (let i = 0; i < tri.length; i += 3) face(main, 0, 1, 0, ids[tri[i]], ids[tri[i + 1]], ids[tri[i + 2]])
+    }
+  } else if (shape) {
     const cut = shape === 2 ? 0 : 0.55, hd = w / 2 * (1 - cut), yc = yE + rise * cut, back = Math.min(len / 2 - 0.05, hd * 1.05) // valba začíná v části `cut` výšky štítu
     const e = w / 2 + over, ye = yE - over * slope, S = [best.s0, best.s1]
     if (cut) S.forEach((t, i) => { const dir = i ? 1 : -1, q = [-w / 2, w / 2].map(d => V(at(t, d)[0], yE, at(t, d)[1], W, d, 0, gable)), k = [hd, -hd].map(d => V(at(t, d)[0], yc, at(t, d)[1], W, d, yc - yE, gable)); face(main, ux * dir, 0, uz * dir, ...q, ...k) })
@@ -253,6 +308,14 @@ function house(out, o, me, sub, taken) {
       }
     }
   }
+  /** Vikýř: pt(podél, od hřebene ven) → místo, half = od hřebene k okapu, (nx, nz) kam kouká. */
+  function dormer(pt, half, nx, nz) {
+    const df = half * 0.74, yf = y(df), hh = Math.min(1.35, rise * 0.45), db = Math.max(0.2, df - hh / slope * 0.96), q = (dt, d, yy, c, u, v, l) => { const [x, z] = pt(dt, d); return V(x, yy, z, c, u, v, l) }
+    if (!inside(p, ...pt(0, df + 0.6))) return
+    face(fine, nx, 0, nz, q(-0.75, df, yf, W, 0, 1.12, T.hladky), q(0.75, df, yf, W, 1, 1.12, T.hladky), q(0.75, df, yf + hh, W, 1, 1.94, T.hladky), q(-0.75, df, yf + hh, W, 0, 1.94, T.hladky))
+    const a = q(-0.95, df + 0.25, yf + hh, RF, 0, 0, tile), b = q(0.95, df + 0.25, yf + hh, RF, 2, 0, tile), c = q(0.95, db, yf + hh + 0.1, RF, 2, 2, tile), e = q(-0.95, db, yf + hh + 0.1, RF, 0, 2, tile), l = q(-0.75, df, yf, RF, 0, 0, tile), r = q(0.75, df, yf, RF, 0, 0, tile), [ox, oz] = pt(0, df), [sx, sz] = pt(1, df)
+    face(fine, 0, 1, 0, a, b, c, e); face(fine, ox - sx, 0, oz - sz, l, a, e); face(fine, sx - ox, 0, sz - oz, r, b, c)
+  }
   const wallVerts = tinted ? out.p.length / 3 - v0 : 0
   roofs()
 
@@ -265,7 +328,10 @@ function house(out, o, me, sub, taken) {
   }
   let peak = yTop
   if (church) peak = tower()
-  else if (!flat && area > 45) {
+  else if (mans) for (let i = 0, n = Math.min(6, 1 + Math.floor(area / 110)); i < n; i++) { // komíny
+    const [x, z] = at(best.s0 + len * (i + 0.3 + 0.4 * hash(cx + i, cz)) / n, (hash(cz, cx + i) - 0.5) * w * 0.5)
+    if (inside(p, x, z) && !court.some(h => inside(h, x, z))) block(fine, x, z, 0.3, 0.45 + 0.5 * hash(cx - i, cz), yE, yTop + 1.1, (r3 < 0.6 ? BRICK[1] : PLASTER[5]).map(g2), T.stitOkno)
+  } else if (!flat && area > 45) {
     for (let i = 0, n = area > 260 ? 3 : r2 < 0.3 ? 2 : 1; i < n; i++) { // komíny u hřebene
       const t = best.s0 + len * ((i + 0.3 + 0.4 * hash(cx + i, cz)) / n), d = (hash(cz, cx + i) - 0.5) * w * 0.3
       if (shape && (t < best.s0 + w / 2 || t > best.s1 - w / 2)) continue
@@ -273,15 +339,8 @@ function house(out, o, me, sub, taken) {
     }
     const gap = kind >= T.klasicky ? 4.2 : 3.4
     if (w > 7 && rise > 2.4 && len > gap * 1.6 && shape < 2 && (kind >= T.klasicky ? r3 < 0.5 : r3 < 0.2)) { // vikýře
-      const df = w / 2 * 0.74, yf = y(df), hh = Math.min(1.35, rise * 0.45), db = Math.max(0.2, df - hh / slope * 0.96), n = Math.floor(len / gap)
-      for (const sd of [1, -1]) for (let i = 0; i < n; i++) {
-        const t = best.s0 + len * (i + 0.5) / n, q = (dt, d, yy, c, u, v, l) => { const [x, z] = at(t + dt, sd * d); return V(x, yy, z, c, u, v, l) }
-        const [px, pz] = at(t, sd * (df + 0.6)); if (!inside(p, px, pz)) continue
-        const fr = [q(-0.75, df, yf, W, 0, 1.12, T.hladky), q(0.75, df, yf, W, 1, 1.12, T.hladky), q(0.75, df, yf + hh, W, 1, 1.94, T.hladky), q(-0.75, df, yf + hh, W, 0, 1.94, T.hladky)]
-        face(fine, -uz * sd, 0, ux * sd, ...fr)
-        const a = q(-0.95, df + 0.25, yf + hh, RF, 0, 0, tile), b = q(0.95, df + 0.25, yf + hh, RF, 2, 0, tile), c = q(0.95, db, yf + hh + 0.1, RF, 2, 2, tile), e = q(-0.95, db, yf + hh + 0.1, RF, 0, 2, tile), l = q(-0.75, df, yf, RF, 0, 0, tile), r = q(0.75, df, yf, RF, 0, 0, tile)
-        face(fine, 0, 1, 0, a, b, c, e); face(fine, -ux, 0, -uz, l, a, e); face(fine, ux, 0, uz, r, b, c)
-      }
+      const n = Math.floor(len / gap)
+      for (const sd of [1, -1]) for (let i = 0; i < n; i++) { const t = best.s0 + len * (i + 0.5) / n; dormer((dt, d) => at(t + dt, sd * d), w / 2, -uz * sd, ux * sd) }
     }
   } else if (flat && area > 150 && H > 5) { // výtahové šachty, vzduchotechnika, světlíky
     const hall = kind === T.plech || kind === T.sendvic || kind === T.market, n = Math.min(hall ? 8 : 5, 1 + Math.floor(area / (hall ? 420 : 260)))

@@ -17,6 +17,10 @@ const town = () => {
   }
   // řadovka: domy stěna na stěnu
   for (let i = 0; i < 5; i++) buildings.push({ h: 8, min: 0, extent: 4096, polys: [{ outer: rect(700 + i * 10, 1560, 10, 11), holes: [], area: 110 }] })
+  // městské bloky s dvorem, stěna na stěnu, a dům do L
+  const ring = pts => Float32Array.from(pts.flat().map(v => v * U))
+  for (let i = 0; i < 6; i++) { const x = 800 + i * 40, z = 1500; buildings.push({ h: 18, min: 0, extent: 4096, polys: [{ outer: rect(x, z, 40, 44), holes: [rect(x + 13, z + 13, 14, 18)], area: 1500 }] }) }
+  buildings.push({ h: 18, min: 0, extent: 4096, polys: [{ outer: ring([[1100, 1500], [1140, 1500], [1140, 1514], [1114, 1514], [1114, 1540], [1100, 1540]]), holes: [], area: 900 }] })
   return { buildings, churches: [] }
 }
 const build = () => buildHouses(town(), { x0: 0, z0: 0, size: S, sizeZ: S, ground: x => 400 + x * 0.02, dsm: null, n: 0, col: null, pn: 0, meta: { hmin: 380 } })[0].cells
@@ -24,7 +28,7 @@ const build = () => buildHouses(town(), { x0: 0, z0: 0, size: S, sizeZ: S, groun
 const cells = build(), all = cells.flatMap(c => Array.from({ length: c.list.length / K }, (_, i) => ({ c, r: Array.from(c.list.subarray(i * K, i * K + K)) })))
 
 test('každý dům má zdi, střechu a sedí na zemi', () => {
-  assert.equal(all.length, 149)
+  assert.equal(all.length, 156)
   for (const { c, r: [v0, cnt, cx, cz, base, top, R, , , sub, wallN] } of all) {
     assert.ok(cnt > 12 && wallN <= cnt && sub >= 0 && sub < 16)
     let lo = 1e9, hi = -1e9
@@ -51,6 +55,7 @@ test('indexy: hrubá část a čtverce kreslí totéž, čtverce navíc drobnost
 
 test('zdi míří lícem ven a střechy nahoru (kreslí se jen líc)', () => {
   for (const { c, r } of all) {
+    if (r[3] > 1515 && r[3] < 1530 && r[2] < 1045 && r[2] > 800) continue // dvory zkouší další test
     const foot = Array.from({ length: r[8] }, (_, i) => [c.foot[r[7] + i * 2], c.foot[r[7] + i * 2 + 1]])
     for (let i = 0; i < c.far; i += 3) {
       const [a, b, d] = [c.idx[i], c.idx[i + 1], c.idx[i + 2]]; if (a < r[0] || a >= r[0] + r[1]) continue
@@ -60,10 +65,26 @@ test('zdi míří lícem ven a střechy nahoru (kreslí se jen líc)', () => {
       const layer = c.fac[a * 4 + 2]
       if (layer >= ROOF) { if (Math.abs(N[1] / l) > 0.05) assert.ok(N[1] > 0, 'střecha lícem dolů'); continue }
       if (a >= r[0] + (r[10] || r[1])) continue // šachty na střeše
+      if (c.fac[a * 4] === 6 * 32 && Math.min(A[1], B[1], D[1]) > r[4] + r[11] - 0.3) continue // a strojovny výtahů
       const m = [(A[0] + B[0] + D[0]) / 3 + N[0] / l * 0.2, (A[2] + B[2] + D[2]) / 3 + N[2] / l * 0.2]
       assert.ok(!inside(foot, ...m), 'zeď lícem dovnitř')
     }
   }
+})
+
+test('činžáky s dvorem mají šikmou střechu do ulice i do dvora', () => {
+  let sloped = 0
+  for (const { c, r } of all.slice(0)) {
+    if (r[8] !== 4 || Math.abs(r[3] - 1522) > 1 || r[2] < 800) continue
+    const mid = [r[2], r[3]]; let out = 0, back = 0
+    for (let i = 0; i < c.far; i += 3) {
+      const v = c.idx[i]; if (v < r[0] || v >= r[0] + r[1] || c.fac[v * 4 + 2] < ROOF) continue
+      const [A, B, D] = [0, 1, 2].map(k => c.pos.subarray(c.idx[i + k] * 3, c.idx[i + k] * 3 + 3)), nz = (B[0] - A[0]) * (D[1] - A[1]) - (B[1] - A[1]) * (D[0] - A[0]), z = (A[2] + B[2] + D[2]) / 3 - mid[1]
+      if (Math.abs(nz) > 1) (nz * z > 0 ? out++ : back++)
+    }
+    if (out && back) sloped++
+  }
+  assert.ok(sloped >= 3, 'šikmých jen ' + sloped)
 })
 
 test('město není jednolité: hodně kreseb a barev', () => {
