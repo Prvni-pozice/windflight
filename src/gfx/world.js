@@ -69,6 +69,7 @@ export class World {
     this.sky.setOvercast(cc * cc)
     this.houses.uDusk.value = Math.max(0, Math.min(1, (7 - o.elev) / 11))
     U.uSnowLine.value = o.snowLine ?? 99999; U.uSnow.value = o.snowLine == null ? 0 : 0.94
+    if (o.snowLine != null && o.snowLine < this.terrain.meta.hmin) this.sky.grade.get('warm').value *= 0.3 // bílo všude: teplý nádech by ze sněhu udělal písek
     this.mask.update(this.sky.sun, !o.soft)
   }
 

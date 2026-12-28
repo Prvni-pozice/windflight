@@ -21,7 +21,7 @@ const f3 = a => `vec3(${a.map(v => v.toFixed(3)).join(', ')})`
 const ACC = [[0.16, 0.085, 0.045], [0.05, 0.12, 0.075], [0.05, 0.056, 0.064], [0.32, 0.09, 0.055], [0.07, 0.14, 0.24], [0.42, 0.25, 0.13], [0.62, 0.25, 0.08], [0.68, 0.47, 0.13], [0.3, 0.44, 0.2], [0.24, 0.4, 0.55], [0.72, 0.72, 0.7]]
 
 const SKIN = /* glsl */`#include <color_fragment>
-  float wfGlow = 0.0, wfGlass = 0.0, wfD = distance(vWorldP, uCam);
+  vec3 wfGlow = vec3(0.0); float wfGlass = 0.0, wfD = distance(vWorldP, uCam);
   {
     float layer = floor(vFac.z + 0.5), code = floor(vFac.w + 0.5), n = mod(code, 64.0);
     vec2 q = vFac.xy, gx = dFdx(q), gy = dFdy(q), uv;
@@ -42,7 +42,9 @@ const SKIN = /* glsl */`#include <color_fragment>
       float r = fract(sin(dot(floor(q), vec2(12.9, 78.2)) + vCol.a * 43.0) * 43758.5), far = smoothstep(500.0, 1500.0, wfD);
       c = mix(c, mix(vec3(0.03, 0.04, 0.055), vec3(0.15, 0.21, 0.29), mix(r * r, 0.33, far)), t.g);
       if (layer < ${GABLE}.0) c *= 0.78 + 0.22 * smoothstep(-0.1, 0.8, q.y); // u země špinavější a ve stínu
-      wfGlass = t.g; wfGlow = t.g * mix(step(0.62, r), 0.38, far) * uDusk;
+      // večer se svítí jen někde: každý dům jinak hodně, okno od okna jinou žárovkou
+      float on = 0.07 + 0.2 * fract(vCol.a * 7.3), r2 = fract(r * 57.0);
+      wfGlass = t.g; wfGlow = mix(vec3(1.0, 0.5, 0.18), vec3(1.0, 0.76, 0.5), r2 * r2) * (t.g * uDusk * mix(step(1.0 - on, r) * (0.3 + 0.7 * r2), on * 0.6, far));
       diffuseColor.rgb = c;
     } else {
       vec2 ru = (vWorldP.xz - uRoofR.xy) * uRoofR.zw;
@@ -78,7 +80,7 @@ export class Houses {
         sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCol = aCol; vFac = vec4(aFac.xy / 32.0, aFac.zw);')
         sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', SKIN)
           .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.16, wfGlass * 0.9);')
-          .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vec3(1.0, 0.62, 0.26) * wfGlow * 0.14;')
+          .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += wfGlow * 0.14;')
       },
     })
   }
