@@ -3,7 +3,7 @@
 // slunce se nehýbou, takže se překreslí jen občas: po kusu cesty nebo když
 // přibudou domy. Čte ji každý materiál přes lit() v shading.js.
 import * as THREE from 'three'
-import { U } from './shading.js'
+import { NO_SHADE, U } from './shading.js'
 
 export const CITY_LAYER = 5 // vrstva, do které patří všechno, co tu vrhá stín
 const HALF = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
@@ -19,7 +19,7 @@ export class CityShadow {
   setQuality([half, px]) {
     this.half = half; this.stamp = -1; U.uCityOn.value = 0
     if (this.rt && this.rt.width === px && half) return
-    U.uCity.value = null; this.rt?.depthTexture.dispose(); this.rt?.dispose(); this.rt = null
+    U.uCity.value = NO_SHADE; this.rt?.depthTexture.dispose(); this.rt?.dispose(); this.rt = null
     if (!half) return
     const d = new THREE.DepthTexture(px, px, THREE.UnsignedIntType)
     d.compareFunction = THREE.LessEqualCompare; d.minFilter = d.magFilter = THREE.LinearFilter
@@ -43,7 +43,7 @@ export class CityShadow {
     c.position.copy(q.applyMatrix4(c.matrixWorld)); c.updateMatrixWorld()
     const old = { rt: r.getRenderTarget(), auto: r.shadowMap.autoUpdate, need: r.shadowMap.needsUpdate, mat: s.overrideMaterial, mw: s.matrixWorldAutoUpdate, bg: s.background, env: s.environment }
     r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = false; s.overrideMaterial = this.mat; s.matrixWorldAutoUpdate = false; s.background = null
-    U.uCity.value = null // ať se do mapy nekreslí a zároveň z ní nečte
+    U.uCity.value = NO_SHADE // ať se do mapy nekreslí a zároveň z ní nečte
     r.setRenderTarget(this.rt); r.clear(); r.render(s, c); r.setRenderTarget(old.rt)
     r.shadowMap.autoUpdate = old.auto; r.shadowMap.needsUpdate = old.need; s.overrideMaterial = old.mat; s.matrixWorldAutoUpdate = old.mw; s.background = old.bg
     U.uCity.value = this.rt.depthTexture; U.uCityOn.value = 1

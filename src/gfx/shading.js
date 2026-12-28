@@ -9,6 +9,8 @@ import { FAR } from './codec.js'
 const I4 = () => [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4()]
 const empty = new THREE.DataArrayTexture(new Uint8Array(4), 1, 1, 1); empty.needsUpdate = true
 const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); white.needsUpdate = true
+/** Prázdná mapa stínů domů. Nesmí to být null: shader čeká hloubkovou texturu a s jinou grafika kreslení celé zahodí. */
+export const NO_SHADE = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType); NO_SHADE.compareFunction = THREE.LessEqualCompare; NO_SHADE.needsUpdate = true
 
 /** Sdílené uniformy; kdo je dostane, vidí každou změnu hned. */
 export const U = {
@@ -23,7 +25,7 @@ export const U = {
   uCam: { value: new THREE.Vector3() },
   uMap: { value: new THREE.Vector4(0, 0, 1, 1) }, // střed mapy, 1/šířka, 1/hloubka
   uSnowLine: { value: 99999 }, uSnow: { value: 0 },
-  uCity: { value: null }, uCityM: { value: new THREE.Matrix4() }, uCityOn: { value: 0 }, uCityT: { value: new THREE.Vector2(0, 1) }, // stíny domů, viz cityshadow.js
+  uCity: { value: NO_SHADE }, uCityM: { value: new THREE.Matrix4() }, uCityOn: { value: 0 }, uCityT: { value: new THREE.Vector2(0, 1) }, // stíny domů, viz cityshadow.js
 }
 
 export const GLSL_LIGHT = /* glsl */`
