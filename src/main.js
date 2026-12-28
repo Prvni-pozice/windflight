@@ -35,7 +35,7 @@ import {
 } from './profile.js'
 import { uploadGhost, fetchGhost, getSavedName } from './leaderboard.js'
 import { buildCard, shareChallenge } from './share.js'
-import { formatTime, formatDelta } from './ui.js'
+import { formatTime, formatDelta, place } from './ui.js'
 
 const TASK_TYPES = ['sprint', 'daily', 'race']
 const LEVEL_NAME = { low: 'nízká', med: 'střední', high: 'vysoká', ultra: 'nejvyšší' }
@@ -880,7 +880,7 @@ class Game {
         if (this.coach) this._updateCoach(dt)
       }
       const sp = this.glider.spec
-      this.ui.updateHud({
+      const slowly = this.ui.updateHud({ // jen občas: čísla, brána, mapka
         ms: this.runMs,
         speedKmh: this.glider.v * 3.6,
         altM: this.glider.pos.y,
@@ -895,9 +895,9 @@ class Game {
       })
       this.vario.update(this.glider.vario, dt)
       this.vario.updateWind(this.glider.v, this.glider.stalled > 0)
-      this._updateGateMarker()
-      this._updateThermalMarker()
-      this.ui.updateMinimap(this.glider.pos, this.glider.heading, this.gates.current,
+      this._updateGateMarker(slowly)
+      this._updateThermalMarker(slowly)
+      if (slowly) this.ui.updateMinimap(this.glider.pos, this.glider.heading, this.gates.current,
         this.runMode !== 'free',
         this.rival && this.rival.data ? ghostStateAt(this.rival.data, this.runMs, _gs) : null)
 
@@ -1098,29 +1098,23 @@ class Game {
   }
 
   // marker nejbližšího použitelného stoupáku (🌀) — navádění na termiku
-  _updateThermalMarker() {
-    const el = document.getElementById('thermal-marker')
+  _updateThermalMarker(slowly) {
+    const el = this.ui.thermalMarker, pad = 26
     const th = this.lift.nearestThermal(this.glider.pos)
-    if (!th || th.d < 220) { el.style.display = 'none'; return } // v termice netřeba
+    if (!th || th.d < 220) { place(el, null); return } // v termice netřeba
     _proj.set(th.x, th.y, th.z).project(this.camera)
-    if (_proj.z > 1) { el.style.display = 'none'; return } // za zády: neukazovat (nemást s bránou)
     const sx = (_proj.x * 0.5 + 0.5) * innerWidth
     const sy = (-_proj.y * 0.5 + 0.5) * innerHeight
-    const pad = 26
-    if (sx < pad || sx > innerWidth - pad || sy < pad || sy > innerHeight - pad) {
-      el.style.display = 'none'
-      return
-    }
-    el.style.display = 'flex'
-    el.style.left = sx + 'px'
-    el.style.top = sy + 'px'
-    el.querySelector('.dist').textContent = th.d > 1500 ? (th.d / 1000).toFixed(1) + ' km' : Math.round(th.d) + ' m'
+    // za zády: neukazovat (nemást s bránou)
+    if (_proj.z > 1 || sx < pad || sx > innerWidth - pad || sy < pad || sy > innerHeight - pad) { place(el, null); return }
+    place(el, sx, sy)
+    if (slowly) el.lastElementChild.textContent = th.d > 1500 ? (th.d / 1000).toFixed(1) + ' km' : Math.round(th.d) + ' m'
   }
 
-  _updateGateMarker() {
+  _updateGateMarker(slowly) {
     const g = this.runMode === 'free' ? null : this.gates.next
     const el = this.ui.gateMarker
-    if (!g) { el.style.display = 'none'; return }
+    if (!g) { place(el, null); return }
     _proj.set(g.x, g.y, g.z).project(this.camera)
     const behind = _proj.z > 1
     let sx = (_proj.x * 0.5 + 0.5) * innerWidth
@@ -1132,9 +1126,8 @@ class Game {
       sx = Math.max(pad, Math.min(innerWidth - pad, sx))
       sy = Math.max(pad, Math.min(innerHeight - pad, sy))
     }
-    el.style.display = 'flex'
-    el.style.left = sx + 'px'
-    el.style.top = sy + 'px'
+    place(el, sx, sy)
+    if (!slowly) return
     const d = Math.hypot(g.x - this.glider.pos.x, g.y - this.glider.pos.y, g.z - this.glider.pos.z)
     this.ui.setGateInfo(this.gates.current + 1, this.gates.total, g.name, d, this._finalGlide())
   }
