@@ -82,7 +82,7 @@ function treeGeometry(kind, dense = 1) {
         quad([root.clone().addScaledVector(side, -w * 0.55), root.clone().addScaledVector(side, w * 0.55), tip.clone().addScaledVector(side, w), tip.clone().addScaledVector(side, -w)], [nl, nr, nr, nl], [[0, 1], [0.5, 1], [0.5, 0], [0, 0]], [0.42, 0.42, 1, 1])
       }
     }
-    for (let i = 0; i < 2; i++) { const a = i * 1.57, d = V(Math.cos(a), 0, Math.sin(a)).multiplyScalar(0.02), n = V(-d.z * 40, 0.25, d.x * 40); quad([d.clone().negate().setY(0.8), d.clone().setY(0.8), d.clone().setY(1), d.clone().negate().setY(1)], [n, n, n, n], [[0.1, 1], [0.4, 1], [0.4, 0], [0.1, 0]], [0.55, 0.55, 0.8, 0.8]) }
+    for (let i = 0; i < 2; i++) { const a = i * 1.57, d = V(Math.cos(a), 0, Math.sin(a)).multiplyScalar(0.02), n = V(-d.z * 40, 0.6, d.x * 40); quad([d.clone().negate().setY(0.8), d.clone().setY(0.8), d.clone().setY(1), d.clone().negate().setY(1)], [n, n, n, n], [[0.1, 1], [0.4, 1], [0.4, 0], [0.1, 0]], [0.75, 0.75, 1, 1]) }
   } else { // listnáč: chomáče listí na povrchu několika laloků koruny
     const lobes = [[0, 0.58, 0, 0.19]]
     for (let i = 0; i < 15; i++) { const a = i * 2.4 + r(), y = 0.32 + 0.54 * (i / 14), q = Math.sin(Math.min(1, (y - 0.16) / 0.78) * Math.PI) * 0.27; lobes.push([Math.cos(a) * q * (0.7 + r() * 0.5), y, Math.sin(a) * q * (0.7 + r() * 0.5), 0.085 + r() * 0.06]) }
@@ -120,7 +120,7 @@ function bakeImpostors(renderer, geos, map) {
   renderer.toneMapping = THREE.NoToneMapping
   const mat = new THREE.ShaderMaterial({
     side: THREE.DoubleSide, vertexColors: true, uniforms: { map: { value: map } },
-    vertexShader: 'varying vec2 vUv; varying vec3 vN, vC; void main(){ vUv = uv; vC = color * mix(0.5, 1.1, smoothstep(0.2, 0.9, position.y)); vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    vertexShader: 'varying vec2 vUv; varying vec3 vN, vC; void main(){ vUv = uv; vC = color * mix(0.5, 1.05, smoothstep(0.2, 0.9, position.y)); vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: 'varying vec2 vUv; varying vec3 vN, vC; uniform sampler2D map; void main(){ vec4 t = texture2D(map, vUv); if (t.a < 0.4) discard; gl_FragColor = vec4(t.g * vC.g, normalize(vN).xy * 0.5 + 0.5, 1.0); }',
   })
   renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.autoClear = false
@@ -149,6 +149,7 @@ function boxes(geos) {
 
 // Kolik stromů v dálce d zbývá (podíl) — stejně v shaderu i při počítání, kolik jich kreslit.
 const FADE = 0.12 // v jakém rozmezí strom dorůstá
+const SPRUCE = 0.6 // smrky jsou úzké: ubývá jich pomaleji, jinak by se z jejich špiček staly chuchvalce
 const keepAt = (d, thin, far) => Math.max(1, d / thin) ** -1.2 * (1 - smooth01((d / far - 0.85) / 0.15))
 const PLACE = /* glsl */`
 attribute vec4 aPos, aTint, aInfo; // místo a výška | barva | pořadí, listnáč, schovaný spodek, náhoda
@@ -173,7 +174,7 @@ void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // nekreslit
   vec3 b = treeBase(); float h = treeH(), d = distance(b + vec3(0.0, h * 0.5, 0.0), uCam);
   float k = pow(max(1.0, d / uThin), -1.2), keep = k * (1.0 - smoothstep(0.85, 1.0, d / uFar));
-  float grow = min(1.0, (keep * ${(1 + FADE).toFixed(2)} - aInfo.x) / ${FADE});
+  float grow = min(1.0, (keep * ${(1 + FADE).toFixed(2)} - aInfo.x) / ${FADE}), kind = min(1.0, k / mix(${SPRUCE}, 1.0, aInfo.y));
   if (grow <= 0.0 || isNear(b, h)) return;
   h *= grow;
   vec3 c = b + vec3(0.0, h * 0.5, 0.0), to = normalize(uCam - c);
@@ -190,7 +191,7 @@ void main() {
   if (low >= box.z) return;
   vec2 v = vec2(position.x * box.x, position.y < 0.0 ? low : box.z), q = v * ${(0.5 / HALF).toFixed(5)} + 0.5;
   float side = aInfo.w > 0.5 ? -1.0 : 1.0; q.x = (q.x - 0.5) * side + 0.5;
-  vec3 P = c + (r * v.x * pow(k, -0.33) + up * v.y) * h;
+  vec3 P = c + (r * v.x * pow(kind, -0.33) + up * v.y) * h;
   P += normalize(uCam - P) * lift * h;
   gl_Position = projectionMatrix * viewMatrix * vec4(P, 1.0);
   float lod = px * ${(PX / 2 / HALF).toFixed(1)}; // bodů obrázku na bod obrazovky
@@ -201,7 +202,7 @@ void main() {
   vG = vec4(sun, 0.3 * pow(max(0.0, -dot(to, uSunDir)), 3.0), snowAt(b.y + h * 0.5, 1.0, 0.5), side);
   vL = vec3(dot(uSunDir, r), dot(uSunDir, up), dot(uSunDir, to));
   vAmb = textureCubeUV(envMap, normalize(r * position.x * 0.45 + up * position.y * 0.45 + to * 0.8 + vec3(0.0, 0.3, 0.0)), 1.0).rgb * envMapIntensity;
-  vTint = vec4(aTint.rgb * ${RT} * (aInfo.y > 0.5 ? vec3(${HUE[1]}) : vec3(${HUE[0]})), to.y);
+  vTint = vec4(aTint.rgb * ${RT} * (aInfo.y > 0.5 ? vec3(${HUE[1]}) : vec3(${HUE[0]})) * (1.5 - 0.5 * kind), to.y); // v řidší výsadbě je víc vidět na tmavé spodky
 }`
 const farFragment = /* glsl */`
 #include <common>
@@ -284,7 +285,7 @@ export class Trees {
     const w = this.world, X0 = i0 * CH, Z0 = j0 * CH, W = N + 2 * M, c = [0, 0, 0]
     // napřed výška zvednutého povrchu i kousek za okrajem bloku
     const top = new Float32Array(W * W).fill(-1e9), px = new Float32Array(W * W), pz = new Float32Array(W * W), py = new Float32Array(W * W), pt = new Float32Array(W * W)
-    let lo = Infinity, hi = -Infinity, n = 0
+    const order = []; let lo = Infinity, hi = -Infinity, n = 0
     for (let j = 0; j < W; j++) {
       for (let i = 0; i < W; i++) {
         const a = i0 * N + i - M, b = j0 * N + j - M, q = j * W + i
@@ -295,19 +296,18 @@ export class Trees {
         if (i < M || j < M || i >= N + M || j >= N + M) continue
         if (this.block.some(k => { const u = x - k.x, v = z - k.z; return Math.abs(u * k.dx + v * k.dz) < k.a && Math.abs(u * k.dz - v * k.dx) < k.b })) continue
         pt[q] = t; n++; lo = Math.min(lo, y); hi = Math.max(hi, y)
+        const f = a * 0.7548776662 + b * 0.569840291, leaf = rnd(a, b, 3) > w.conifer(x, z) * 1.25 - 0.08
+        // pořadí, v jakém stromy s dálkou mizí: rovnoměrně po ploše, ať nevznikají díry
+        order.push(Math.floor(((f - Math.floor(f)) * 0.8 + 0.2 * rnd(a, b, 6)) * (leaf ? 1 : SPRUCE) * 1e6) * 8192 + q * 2 + leaf)
       }
       yield
     }
     if (!n) return { mesh: null }
-    // pořadí, v jakém stromy s dálkou mizí: rovnoměrně po ploše, ať nevznikají díry
-    const order = new Float64Array(n)
-    for (let q = 0, k = 0; q < W * W; q++) if (pt[q]) { const a = i0 * N + q % W, b = j0 * N + (q / W | 0), f = a * 0.7548776662 + b * 0.569840291; order[k++] = Math.floor(((f - Math.floor(f)) * 0.8 + 0.2 * rnd(a, b, 6)) * 1e6) * 4096 + q }
-    order.sort()
+    order.sort((a, b) => a - b)
     const pos = new Uint16Array(n * 4), tint = new Uint8Array(n * 4), info = new Uint8Array(n * 4)
     for (let k = 0; k < n; k++) {
       if (k % 64 === 63) yield
-      const q = order[k] % 4096, i = q % W, j = q / W | 0, a = i0 * N + i - M, b = j0 * N + j - M, x = px[q], z = pz[q], t = pt[q], o = k * 4
-      const con = w.conifer(x, z), leaf = rnd(a, b, 3) > con * 1.25 - 0.08 ? 1 : 0
+      const leaf = order[k] % 2, q = (order[k] % 8192) >> 1, i = q % W, j = q / W | 0, a = i0 * N + i - M, b = j0 * N + j - M, x = px[q], z = pz[q], t = pt[q], o = k * 4
       const h = Math.min(38, t * (0.98 + 0.34 * rnd(a, b, 4))) + 0.8
       w.tint(x, z, c)
       { const g = (c[0] + 2 * c[1] + c[2]) / 4; for (let q = 0; q < 3; q++) c[q] = g + (c[q] - g) * 0.7 }
@@ -318,7 +318,7 @@ export class Trees {
       let s = Infinity
       for (let v = -M; v <= M; v++) for (let u = -M; u <= M; u++) s = Math.min(s, top[q + v * W + u])
       pos[o] = (x - X0) / CH * 65535; pos[o + 1] = (py[q] - lo) / RY * 65535; pos[o + 2] = (z - Z0) / CH * 65535; pos[o + 3] = h / RH * 65535
-      info[o] = k / n * 255; info[o + 1] = leaf * 255; info[o + 2] = Math.max(0, Math.min(1, (s - 1 - py[q]) / h)) * 255; info[o + 3] = rnd(a, b, 7) * 255
+      info[o] = Math.floor(order[k] / 8192) / 1e6 * 255; info[o + 1] = leaf * 255; info[o + 2] = Math.max(0, Math.min(1, (s - 1 - py[q]) / h)) * 255; info[o + 3] = rnd(a, b, 7) * 255
     }
     const c0 = { i: i0, j: j0, n, lo, hi: hi + 40, pos, tint, info, cells: null }
     c0.mesh = this._mesh(c0, this.quad, pos, tint, info, new THREE.Sphere(new THREE.Vector3(0, (hi - lo) / 2 + 12, 0), Math.hypot(CH * 0.72, (hi - lo) / 2 + 24)), this.farMat)
@@ -402,7 +402,7 @@ export class Trees {
     for (const c of this.chunks.values()) {
       if (!c.mesh) continue
       const x = cam.x - c.i * CH, z = cam.z - c.j * CH, d = Math.hypot(out(x, 0, CH), out(cam.y, c.lo, c.hi), out(z, 0, CH))
-      if (c.mesh.visible = d < far) c.mesh.geometry.instanceCount = Math.min(c.n, Math.ceil(c.n * (keepAt(d, thin, far) * (1 + FADE) + 0.004)) + 1)
+      if (c.mesh.visible = d < far) c.mesh.geometry.instanceCount = below(c.info, c.n, keepAt(d, thin, far) * (1 + FADE) * 255)
       if (d < this.nearR && !c.cells) this._split(c)
       if (d > this.nearR + CH) this._clear(c)
       for (let q = 0; c.cells && q < SUB * SUB; q++) {
@@ -425,5 +425,7 @@ export class Trees {
 }
 
 const key = (i, j) => (i + 4096) * 8192 + j + 4096
+/** Kolik stromů (seřazených podle pořadí) má pořadí pod v. */
+const below = (info, n, v) => { let a = 0, b = n; while (a < b) { const m = (a + b) >> 1; if (info[m * 4] < v) a = m + 1; else b = m } return a }
 /** O kolik je v mimo rozsah a–b. */
 const out = (v, a, b) => Math.max(0, a - v, v - b)
