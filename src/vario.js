@@ -174,7 +174,7 @@ export class Vario {
     if (this._engine?.jet !== e.jet) {
       if (this._engine) { this._engine.oscs.forEach(o => o.stop()); this.air.disconnect(this._engine.air); this._engine.out.disconnect() }
       const out = c.createGain(), low = c.createBiquadFilter(), air = c.createBiquadFilter(), airGain = c.createGain(), tone = c.createGain(), roar = c.createBiquadFilter(), roarGain = c.createGain()
-      out.gain.value = airGain.gain.value = roarGain.gain.value = 0; low.type = air.type = roar.type = 'lowpass'; roar.frequency.value = 170
+      out.gain.value = tone.gain.value = airGain.gain.value = roarGain.gain.value = 0; low.type = air.type = roar.type = 'lowpass'; roar.frequency.value = 170
       // vrtule: tři listy + klikovka o oktávu níž; proud: hukot vzduchu a hvizd lopatek
       const oscs = (e.jet ? [['sine', 1], ['triangle', 1.334]] : [['sawtooth', 1], ['square', 0.5], ['sawtooth', 1.008]]).map(([type, mul]) => { const o = c.createOscillator(); o.type = type; o.connect(low); o.start(); return Object.assign(o, { mul }) })
       low.connect(tone); tone.connect(out); this.air.connect(air); air.connect(airGain); airGain.connect(out); air.connect(roar); roar.connect(roarGain); roarGain.connect(out); out.connect(c.destination)
@@ -183,7 +183,7 @@ export class Vario {
     const n = this._engine, r = e.rpm, set = (p, v, k = 0.08) => p.setTargetAtTime(v, t, k)
     set(n.out.gain, this.muted ? 0 : 1)
     n.oscs.forEach(o => set(o.frequency, (e.jet ? 700 + 1900 * r : 52 + 88 * r) * o.mul))
-    set(n.low.frequency, e.jet ? 5000 : 320 + 1300 * r); set(n.tone.gain, e.jet ? 0.006 + 0.008 * r : 0.035 + 0.05 * r)
+    set(n.low.frequency, e.jet ? 5000 : 320 + 1300 * r); set(n.tone.gain, e.jet ? 0.006 + 0.008 * r : 0.026 + 0.036 * r)
     set(n.air.frequency, e.jet ? 350 + 1500 * r : 500); set(n.airGain.gain, e.jet ? 0.05 + 0.13 * r : 0.05 * r); set(n.roarGain.gain, e.jet ? 0.9 * e.burner : 0, 0.15)
   }
 
