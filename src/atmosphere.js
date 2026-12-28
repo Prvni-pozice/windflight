@@ -374,7 +374,6 @@ export class Atmosphere {
       // nad hřebeny — přesně jak to v údolí vypadá
       depthTest: true, depthWrite: false, opacity: 0.3 * vis,
     }))
-    this.rainbow.lookAt(this.sunDir)
     this.group.add(this.rainbow)
   }
 
@@ -395,6 +394,7 @@ export class Atmosphere {
     // duha stojí na protisluneční straně a jede s kamerou (jako doopravdy)
     if (this.rainbow) {
       this.rainbow.position.copy(camera.position).addScaledVector(this.sunDir, -30000)
+      this.rainbow.quaternion.copy(camera.quaternion) // čelem k rovině obrazu, stejně jako sprite
     }
   }
 }
