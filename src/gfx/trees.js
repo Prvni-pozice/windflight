@@ -178,6 +178,10 @@ void main() {
   if (grow <= 0.0 || isNear(b, h)) return;
   h *= grow;
   vec3 c = b + vec3(0.0, h * 0.5, 0.0), to = normalize(uCam - c);
+  { // mimo záběr → dál nepočítat
+    vec4 s = projectionMatrix * viewMatrix * vec4(c, 1.0);
+    if (any(greaterThan(abs(s.xy), s.w + 1.3 * h * (1.0 + vec2(projectionMatrix[0][0], projectionMatrix[1][1]))))) return;
+  }
   vec3 r = normalize(cross(vec3(0.0, 1.0, 0.0), to) + vec3(1e-5, 0.0, 0.0)), up = cross(to, r);
   // dva sousední snímky podle výšky pohledu, většinou stačí jeden
   float fr = clamp(asin(clamp(to.y, 0.0, 1.0)) / 0.5236, 0.0, 2.999), f = floor(fr), m = smoothstep(0.25, 0.75, fr - f);
@@ -325,7 +329,9 @@ export class Trees {
       info[o] = Math.floor(order[k] / 8192) / 1e6 * 255; info[o + 1] = leaf * 255; info[o + 2] = Math.max(0, Math.min(1, (s - 1 - py[q]) / h)) * 255; info[o + 3] = rnd(a, b, 7) * 255
     }
     const c0 = { i: i0, j: j0, n, lo, hi: hi + 40, pos, tint, info, cells: null }
+    c0.box = new THREE.Box3(new THREE.Vector3(X0 - 10, lo, Z0 - 10), new THREE.Vector3(X0 + CH + 10, hi + 40, Z0 + CH + 10))
     c0.mesh = this._mesh(c0, this.quad, pos, tint, info, new THREE.Sphere(new THREE.Vector3(0, (hi - lo) / 2 + 12, 0), Math.hypot(CH * 0.72, (hi - lo) / 2 + 24)), this.farMat)
+    c0.mesh.frustumCulled = false // hlídá si to update() přesnějším kvádrem
     this.group.add(c0.mesh)
     return c0
   }
@@ -366,7 +372,8 @@ export class Trees {
       const pos = pick(c.pos); let lo = Infinity, hi = 0
       for (let k = 0; k < pos.length; k += 4) { const y = pos[k + 1] / 65535 * RY; lo = Math.min(lo, y); hi = Math.max(hi, y + pos[k + 3] / 65535 * RH) }
       const m = this._mesh(c, this.geos[t], pos, pick(c.tint), pick(c.info), new THREE.Sphere(new THREE.Vector3(((q % SUB) + 0.5) * CELL - CH / 2, (lo + hi) / 2, ((q / SUB | 0) + 0.5) * CELL - CH / 2), Math.hypot(CELL * 0.71 + 5, (hi - lo) / 2)), this.nearMat)
-      m.castShadow = m.receiveShadow = true; m.customDepthMaterial = this.castMat
+      m.receiveShadow = true; m.customDepthMaterial = this.castMat
+      m.userData.box = new THREE.Box3(new THREE.Vector3(c.i * CH + (q % SUB) * CELL - 5, lo + c.lo, c.j * CH + (q / SUB | 0) * CELL - 5), new THREE.Vector3(c.i * CH + (q % SUB + 1) * CELL + 5, hi + c.lo, c.j * CH + ((q / SUB | 0) + 1) * CELL + 5))
       m.onBeforeShadow = () => { m.geometry.drawRange.count = this.geos[t].userData.cast }
       m.onAfterShadow = () => { m.geometry.drawRange.count = Infinity }
       this.nearGroup.add(m)
@@ -389,8 +396,8 @@ export class Trees {
     for (const [k, c] of this.chunks) if (Math.hypot((c.i + 0.5) * CH - cam.x, (c.j + 0.5) * CH - cam.z) > this.radius + CH * 3) { this._remove(c); this.chunks.delete(k) }
   }
 
-  /** @param budget 2 = za letu (nejvýš pár milisekund na snímek), víc = za menu */
-  update(cam, budget = 2) {
+  /** @param budget 2 = za letu (nejvýš pár milisekund na snímek), víc = za menu; view = záběr (Frustum) */
+  update(cam, budget = 2, view = null) {
     if (this.at.distanceToSquared(cam) > 1600) this._plan(cam)
     const t0 = performance.now(), lim = budget < 5 ? 1.5 : 25
     while ((this.job || this.todo.length) && performance.now() - t0 < lim) {
@@ -406,7 +413,7 @@ export class Trees {
     for (const c of this.chunks.values()) {
       if (!c.mesh) continue
       const x = cam.x - c.i * CH, z = cam.z - c.j * CH, d = Math.hypot(out(x, 0, CH), out(cam.y, c.lo, c.hi), out(z, 0, CH))
-      if (c.mesh.visible = d < far) c.mesh.geometry.instanceCount = below(c.info, c.n, keepAt(d, thin, far) * (1 + FADE) * 255)
+      if (c.mesh.visible = d < far && (!view || view.intersectsBox(c.box))) c.mesh.geometry.instanceCount = below(c.info, c.n, keepAt(d, thin, far) * (1 + FADE) * 255)
       if (d < this.nearR && !c.cells) this._split(c)
       if (d > this.nearR + CH) this._clear(c)
       for (let q = 0; c.cells && q < SUB * SUB; q++) {
@@ -418,6 +425,9 @@ export class Trees {
     }
     return !this.job && !this.todo.length
   }
+
+  /** Do mapy stínů jen čtverce, které do ní sahají. @param hit(box) */
+  castNear(hit) { for (const m of this.nearGroup.children) m.castShadow = m.visible && hit(m.userData.box) }
 
   /** Krajina se v obdélníku změnila (null = všude) → stromy se tam přesadí. */
   changed(r, keep) {

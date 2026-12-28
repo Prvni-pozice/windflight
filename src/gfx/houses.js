@@ -13,10 +13,9 @@ import { mercFrame } from '../geo.js'
 import { OSM_Z } from '../osm-tiles.js'
 import { STRIDE as K } from './house-build.js'
 import { GABLE, ROOF } from './facades.js'
-import { CITY_LAYER } from './cityshadow.js'
 
 const EDGE = 22 // m, o kolik výřez střech přesahuje čtverec (domy na hraně)
-const f3 = a => `vec3(${a.map(v => v.toFixed(3)).join(', ')})`
+const V = new THREE.Vector3(), f3 = a => `vec3(${a.map(v => v.toFixed(3)).join(', ')})`
 // doplňky fasád: hnědá, zelená, antracit, cihlová, modrá, světlé dřevo, oranžová, žlutá, světle zelená, světle modrá, bílá
 const ACC = [[0.16, 0.085, 0.045], [0.05, 0.12, 0.075], [0.05, 0.056, 0.064], [0.32, 0.09, 0.055], [0.07, 0.14, 0.24], [0.42, 0.25, 0.13], [0.62, 0.25, 0.08], [0.68, 0.47, 0.13], [0.3, 0.44, 0.2], [0.24, 0.4, 0.55], [0.72, 0.72, 0.7]]
 
@@ -68,6 +67,8 @@ export class Houses {
     this.uFac = { value: none }; this.facPx = 0
     this.blank = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1); this.blank.needsUpdate = true
     this.mat = this._material({ uRoof: { value: this.blank }, uRoofR: { value: new THREE.Vector4(0, 0, 1, 1) }, uRoofOn: { value: 0 } })
+    // stíny domy vrhají přes dvojníky se stejnými body: do záběru, do ostré mapy a do mapy čtvrti patří pokaždé jiné čtverce
+    this.casters = new THREE.Scene(); this.casters.matrixWorldAutoUpdate = false; this.castMat = new THREE.MeshBasicMaterial({ colorWrite: false })
   }
 
   _material(roof) {
@@ -105,8 +106,8 @@ export class Houses {
     } catch (e) { console.warn('fasády:', e.message); this.facPx = 0 }
   }
 
-  /** Volat průběžně. Vrací true, když je v dosahu všechno postavené. */
-  update(p, height, dt = 0) {
+  /** Volat průběžně. Vrací true, když je v dosahu všechno postavené. @param view záběr (Frustum); bez něj se jen staví */
+  update(p, height, dt = 0, view = null) {
     this.frame++
     const [px, py] = this.f.toPx(p.x, p.z), s = 256 * this.f.mx, R = this.radius / s, cx = px / 256, cy = py / 256
     // z velké výšky domy nejsou znát, kruh se zmenší
@@ -122,7 +123,7 @@ export class Houses {
     for (const [k, t] of this.tiles) {
       const d = D(t.x, t.y)
       if (d > R + 1.2) { this._drop(t); this.tiles.delete(k); continue }
-      for (const m of t.cells) { m.visible = d < reach + 0.4; if (m.visible) this._near(m, p) }
+      if (view) for (const m of t.cells) { m.visible = d < reach + 0.4; if (m.visible) this._pick(m, p, view) }
     }
     if (best && this.busy < 2) this._load(...best)
     this._roofs(p, dt)
@@ -131,16 +132,45 @@ export class Houses {
     return !best && !this.busy
   }
 
-  /** Zblízka se drobnostmi (a po čtvercích se skutečnými střechami), zdálky jen hrubé tvary jedním voláním. */
-  _near(m, p) {
-    const s = m.geometry.boundingSphere, d = p.distanceTo(s.center) - s.radius * 0.7, u = m.userData
-    const mode = this.roofR && d < this.roofR ? 2 : // uvnitř bloku je d záporné
-      d < this.detail ? 1 : 0
-    if (mode === u.mode) return
-    u.mode = mode
-    m.geometry.setDrawRange(mode ? u.far : 0, mode ? Infinity : u.far)
-    m.material = mode === 2 ? u.mats : this.mat
+  /**
+   * Co se z bloku kreslí: jen čtverce v záběru, zblízka s drobnostmi a skutečnou střechou, zdálky
+   * hrubé tvary. Sousední čtverce stejného druhu jdou jedním voláním (i přes ty mimo záběr).
+   */
+  _pick(m, p, view) {
+    const u = m.userData, g = m.geometry.groups; let n = 0, last = null, kind = -1, near = Infinity
+    if (view.intersectsSphere(m.geometry.boundingSphere)) for (let i = 0; i < 16; i++) {
+      const b = u.boxes[i]; if (!b || !view.intersectsBox(b)) continue
+      const d = b.distanceToPoint(p), k = d < this.detail ? 1 : 0, own = d < this.roofR && u.mats[i] !== this.mat
+      const from = k ? u.groups[i * 2] : u.at[i], to = k ? from + u.groups[i * 2 + 1] : u.at[i + 1]
+      near = Math.min(near, d)
+      if (!own && k === kind) { last.count = to - last.start; continue }
+      last = u.runs[n]; last.start = from; last.count = to - from; last.materialIndex = own ? i : 16
+      g[n++] = last; kind = own ? -1 : k
+    }
+    g.length = n; m.visible = n > 0; m.renderOrder = 1 + Math.min(40, near / 150 | 0) // od nejbližších: co zakryjí, se už nepočítá
   }
+
+  /** Obálky čtverců 200 m. */
+  _boxes(m) {
+    const { list: L, boxes } = m.userData; boxes.fill(null)
+    for (let k = 0; k < L.length; k += K) {
+      const b = boxes[L[k + 9]] ??= new THREE.Box3(), r = L[k + 6] + 2.5
+      b.expandByPoint(V.set(L[k + 2] - r, L[k + 4] - 8, L[k + 3] - r)); b.expandByPoint(V.set(L[k + 2] + r, L[k + 4] + L[k + 5] + 4, L[k + 3] + r))
+    }
+  }
+
+  /** Do ostré mapy stínů jen čtverce, které do ní sahají. @param hit(box) */
+  castNear(hit) {
+    for (const c of this.casters.children) {
+      const { boxes, groups } = c.userData.m.userData; let a = -1, b = -1
+      if (hit(c.geometry.boundingBox)) for (let i = 0; i < 16; i++) if (boxes[i] && hit(boxes[i])) { if (a < 0) a = i; b = i }
+      c.visible = a >= 0
+      if (c.visible) c.geometry.setDrawRange(groups[a * 2], groups[b * 2] + groups[b * 2 + 1] - groups[a * 2])
+    }
+  }
+
+  /** Do mapy stínů čtvrti celé, stačí hrubé tvary. */
+  castAll() { for (const c of this.casters.children) { c.visible = true; c.geometry.setDrawRange(0, c.userData.m.userData.far) } return this.casters }
 
   async _load(x, y) {
     const t = { x, y, cells: [], dead: false }
@@ -151,16 +181,20 @@ export class Houses {
       for (const c of cells) {
         const g = new THREE.BufferGeometry()
         g.setAttribute('position', new THREE.BufferAttribute(c.pos, 3)); g.setAttribute('aCol', new THREE.BufferAttribute(c.col, 4, true)); g.setAttribute('aFac', new THREE.BufferAttribute(c.fac, 4))
-        g.setIndex(new THREE.BufferAttribute(c.idx, 1)); g.computeBoundingSphere(); g.setDrawRange(0, c.far)
-        for (let i = 0; i < 16; i++) if (c.groups[i * 2 + 1]) g.addGroup(c.groups[i * 2], c.groups[i * 2 + 1], i)
-        const m = new THREE.Mesh(g, this.mat); m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false; m.layers.enable(CITY_LAYER)
-        m.userData = { list: c.list, foot: c.foot, far: c.far, mode: 0, mats: Array(16).fill(this.mat), ox: x * 8 + (c.q & 1) * 4, oy: y * 8 + (c.q >> 1) * 4, subs: g.groups.map(q => q.materialIndex) }
-        this._seat(m); this.scene.add(m); t.cells.push(m)
+        g.setIndex(new THREE.BufferAttribute(c.idx, 1)); g.computeBoundingSphere(); g.computeBoundingBox()
+        const mats = Array(17).fill(this.mat), m = new THREE.Mesh(g, mats); m.receiveShadow = true; m.matrixAutoUpdate = m.frustumCulled = m.visible = false
+        const s = new THREE.Mesh(new THREE.BufferGeometry(), this.castMat); s.castShadow = true; s.matrixAutoUpdate = false; s.userData.m = m
+        s.geometry.setAttribute('position', g.attributes.position); s.geometry.setIndex(g.index); s.geometry.boundingSphere = g.boundingSphere; s.geometry.boundingBox = g.boundingBox
+        m.userData = {
+          list: c.list, foot: c.foot, far: c.far, at: c.at, groups: c.groups, mats, caster: s, boxes: Array(16).fill(null), ox: x * 8 + (c.q & 1) * 4, oy: y * 8 + (c.q >> 1) * 4,
+          subs: [...Array(16).keys()].filter(i => c.groups[i * 2 + 1]), runs: Array.from({ length: 16 }, () => ({ start: 0, count: 0, materialIndex: 0 })),
+        }
+        this._boxes(m); this._seat(m); this.scene.add(m); this.casters.add(s); t.cells.push(m)
       }
     } catch (e) { console.warn('domy nenačteny:', e.message); setTimeout(() => { if (!t.dead) this.tiles.delete(x + '/' + y) }, 45000) } finally { this.busy-- }
   }
 
-  _drop(t) { t.dead = true; for (const m of t.cells) { this.scene.remove(m); m.geometry.dispose(); for (const i of m.userData.subs) this._dropRoof(this._key(m, i)) } t.cells = [] }
+  _drop(t) { t.dead = true; for (const m of t.cells) { this.scene.remove(m); m.userData.caster.removeFromParent(); m.userData.caster.geometry.dispose(); m.geometry.dispose(); for (const i of m.userData.subs) this._dropRoof(this._key(m, i)) } t.cells = [] }
 
   // ── skutečné střechy ze snímku, po čtvercích 200 m ──
   _key(m, i) { return (m.userData.ox + (i & 3)) + '/' + (m.userData.oy + (i >> 2)) }
@@ -168,12 +202,11 @@ export class Houses {
     if (!this.roofR) return
     const e = 32 * this.f.mx, h = 32 * this.f.mz; let best = null, bd = this.roofR
     for (const t of this.tiles.values()) for (const m of t.cells) {
-      const u = m.userData; if (u.mode !== 2) continue
+      const u = m.userData; if (m.geometry.boundingBox.distanceToPoint(p) > this.roofR * 1.25) continue
       for (const i of u.subs) {
-        const k = this._key(m, i), r = this.roofs.get(k), [x, z] = this.f.toWorld((u.ox + (i & 3)) * 32, (u.oy + (i >> 2)) * 32)
-        const d = Math.hypot(Math.max(0, x - p.x, p.x - x - e), Math.max(0, z - p.z, p.z - z - h), Math.max(0, p.y - m.geometry.boundingSphere.center.y))
+        const k = this._key(m, i), r = this.roofs.get(k), d = u.boxes[i].distanceToPoint(p)
         if (r) { if (d < this.roofR * 1.25) r.seen = this.frame; if (r.u && r.u.uRoofOn.value < 1) r.u.uRoofOn.value = Math.min(1, r.u.uRoofOn.value + (dt || 1) * 1.5); continue }
-        if (d < bd) { bd = d; best = [k, m, i, { x0: x - EDGE, z0: z - EDGE, sx: e + 2 * EDGE, sz: h + 2 * EDGE }] }
+        if (d < bd) { bd = d; const [x, z] = this.f.toWorld((u.ox + (i & 3)) * 32, (u.oy + (i >> 2)) * 32); best = [k, m, i, { x0: x - EDGE, z0: z - EDGE, sx: e + 2 * EDGE, sz: h + 2 * EDGE }] }
       }
     }
     if (best && this.roofBusy < 2) this._roof(...best)
@@ -217,7 +250,7 @@ export class Houses {
       L[i + 4] = lo; any = true
     }
     this.stamp++
-    if (any) { p.needsUpdate = true; m.geometry.computeBoundingSphere() }
+    if (any) { p.needsUpdate = true; m.geometry.computeBoundingSphere(); m.geometry.computeBoundingBox(); this._boxes(m) }
   }
 
   /** Vršek domu v bodě (m n. m.), nebo -Infinity. */

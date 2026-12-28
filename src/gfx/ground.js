@@ -156,7 +156,7 @@ const LIGHT = /* glsl */`
   vec3 wfV = normalize(vViewPosition), wfSky = textureCubeUV(envMap, envMapRotation * wfN, 1.0).rgb * envMapIntensity;
   float nl = saturate(dot(normal, directLight.direction)), nv = saturate(dot(normal, wfV)), wfSun = landShade(vWorldP);
   if (nl * wfSun > 0.0) {
-    wfSun *= cloudShade(vWorldP);
+    wfSun *= cloudShade(vWorldP) * cityShade(vWorldP, nl);
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
       DirectionalLightShadow s = directionalLightShadows[0];
       if (receiveShadow) wfSun *= getShadow(directionalShadowMap[0], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, vDirectionalShadowCoord[0]);

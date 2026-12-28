@@ -14,7 +14,7 @@ import { Sky } from './sky.js'
 import { U } from './shading.js'
 import { LEVELS } from './levels.js'
 
-const V = new THREE.Vector3()
+const V = new THREE.Vector3(), X = new THREE.Vector3(), Y = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), M = new THREE.Matrix4()
 
 export class World {
   /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null; canvas = plátno ze zkoušky grafiky (probe.js) */
@@ -27,7 +27,7 @@ export class World {
     r.info.autoReset = false
     r.domElement.id = 'view'; document.body.prepend(r.domElement)
     this.scene = new THREE.Scene(); this.fxScene = new THREE.Scene()
-    this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1, 3e5)
+    this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1, 3e5); this.view = new THREE.Frustum()
     this.land = terrain.land = new Land(terrain, r, { crew, core, surf: L.surf })
     this.sky = new Sky(r, this.scene, this.fxScene, this.camera, this.land.frame, L)
     terrain.obstacleAt = (x, z) => this.obstacleAt(x, z)
@@ -48,8 +48,11 @@ export class World {
     const { scene, land, renderer } = this
     this.ground = new Ground(scene, land, renderer)
     this.houses = new Houses(scene, land)
-    this.city = new CityShadow(renderer, scene)
+    this.city = new CityShadow(renderer, this.houses)
     this.trees = new Trees(scene, land, renderer)
+    // co je blíž nebo levnější, kreslí se dřív: letadlo a domy (0), stromy, a drahý povrch země až tam, kde nic nestojí
+    this.trees.nearGroup.renderOrder = 1; this.trees.group.renderOrder = 2; this.ground.group.renderOrder = 3
+    this._shadows()
     this.mask = new SunMask(renderer, land, 512)
     land.onChange = (what, rect, keep) => {
       this.mask.refresh(rect); this.nextMask?.refresh(rect)
@@ -94,6 +97,23 @@ export class World {
     if (!m) { this.mask.update(sun); return }
     m.update(sun)
     if (!m.list.length) { this.mask.dispose(); this.mask = m; this.nextMask = null }
+  }
+
+  /** Do ostré mapy stínů (140 m kolem letadla) kreslit jen to, co do ní sahá: dvojníky domů a bližší stromy. */
+  _shadows() {
+    const s = this.renderer.shadowMap, draw = s.render, root = { visible: true, layers: this.scene.layers, children: null }
+    s.render = (lights, scene, camera) => {
+      if (!lights.length) return
+      const f = this.sky.light.target.position, z = this.sky.sun, x = X.crossVectors(UP, z).normalize(), y = Y.crossVectors(z, x)
+      const hit = b => {
+        const cx = (b.min.x + b.max.x) / 2 - f.x, cy = (b.min.y + b.max.y) / 2 - f.y, cz = (b.min.z + b.max.z) / 2 - f.z, ex = b.max.x - f.x - cx, ey = b.max.y - f.y - cy, ez = b.max.z - f.z - cz
+        const over = (a, lo, hi) => { const d = cx * a.x + cy * a.y + cz * a.z, e = ex * Math.abs(a.x) + ey * Math.abs(a.y) + ez * Math.abs(a.z); return d + e > lo && d - e < hi }
+        return over(x, -71, 71) && over(y, -71, 71) && over(z, -1701, 900)
+      }
+      this.houses.castNear(hit); this.trees.castNear(hit)
+      root.children = [...scene.children, this.houses.casters]
+      draw.call(s, lights, root, camera)
+    }
   }
 
   setLevel(level) {
@@ -153,8 +173,9 @@ export class World {
     this.land.update(focus.x, focus.z, L.reach, fast)
     this._maskStep()
     this.ground.update(this.camera, this.renderer.domElement.height)
-    this.trees.update(cam, 2)
-    this.houses.update(cam, cam.y - this.land.ground(cam.x, cam.z), dt)
+    this.camera.updateMatrixWorld(); this.view.setFromProjectionMatrix(M.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse))
+    this.trees.update(cam, 2, this.view)
+    this.houses.update(cam, cam.y - this.land.ground(cam.x, cam.z), dt, this.view)
     this.city.update(cam, this.camera.getWorldDirection(V), this.land.ground(cam.x, cam.z), this.sky.sun, this.houses.stamp, dt)
     this._mapT += dt
     if (this._mapT > 0.4) { this._mapT = 0; this.sky.map.draw(clouds, rain) }

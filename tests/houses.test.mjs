@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { buildHouses, STRIDE as K, inside } from '../src/gfx/house-build.js'
 import { paintFacades, LAYERS, LAYER, GABLE, ROOF } from '../src/gfx/facades.js'
 import { readRoofs } from '../src/gfx/roof-photo.js'
+import { Houses } from '../src/gfx/houses.js'
+import * as THREE from 'three'
 
 let n = 0
 const test = (name, fn) => { try { fn(); n++ } catch (e) { console.error('CHYBA —', name); throw e } }
@@ -50,6 +52,55 @@ test('indexy: hrubá část a čtverce kreslí totéž, čtverce navíc drobnost
     for (const [k, v] of key(0, c.far)) assert.equal(fine.get(k), v, 'trojúhelník chybí ve čtvercích')
     for (const i of c.idx) assert.ok(i < c.pos.length / 3)
     assert.ok(end - c.far > c.far, 'žádné drobnosti')
+  }
+})
+
+// domy z houses.js bez grafiky: jen to, co _pick a castNear potřebují
+const plain = {}, H = Houses.prototype, world = cells.map(c => {
+  const g = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(c.pos, 3)); g.computeBoundingSphere(); g.computeBoundingBox()
+  const m = { geometry: g, userData: { ...c, mats: Array(17).fill(plain), boxes: Array(16).fill(null), runs: Array.from({ length: 16 }, () => ({ start: 0, count: 0, materialIndex: 0 })) } }
+  H._boxes(m); return m
+})
+const square = (c, i) => c.list.filter((_, k) => k % K === 9).includes(i), owner = c => { const o = new Uint8Array(c.pos.length / 3); for (let k = 0; k < c.list.length; k += K) o.fill(c.list[k + 9], c.list[k], c.list[k] + c.list[k + 1]); return o }
+
+test('hrubé čtverce leží za sebou a každý nese jen svoje domy', () => {
+  for (const c of cells) {
+    const own = owner(c); assert.equal(c.at[0], 0); assert.equal(c.at[16], c.far)
+    for (let i = 0; i < 16; i++) { assert.equal(c.at[i + 1] > c.at[i], square(c, i)); for (let k = c.at[i]; k < c.at[i + 1]; k++) assert.equal(own[c.idx[k]], i) }
+  }
+})
+
+test('obálky čtverců drží všechny body svých domů', () => {
+  for (const { userData: u } of world) { const own = owner(u); own.forEach((i, v) => assert.ok(u.boxes[i].containsPoint(new THREE.Vector3(u.pos[v * 3], u.pos[v * 3 + 1], u.pos[v * 3 + 2])))) }
+})
+
+test('kreslí se každý čtverec v záběru, a to právě jednou a správně podrobný', () => {
+  const cam = new THREE.PerspectiveCamera(60, 1.8, 1, 3e5), view = new THREE.Frustum(); let some = 0, less = 0
+  for (const [x, y, z, tx, tz] of [[800, 500, 800, 1600, 800], [100, 460, 100, 900, 900], [1500, 700, 1500, 0, 0], [800, 900, -600, 800, 800], [800, 500, 800, 800, 5000]]) for (const detail of [0, 250, 1e5]) for (const roofR of [0, 300]) {
+    cam.position.set(x, y, z); cam.lookAt(tx, 420, tz); cam.updateMatrixWorld(); view.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
+    for (const m of world) {
+      const u = m.userData, own = owner(u), seen = new Map(); u.mats[5] = {} // čtverec 5 má svou střechu ze snímku
+      H._pick.call({ detail, roofR, mat: plain }, m, cam.position, view)
+      for (const { start, count, materialIndex } of m.geometry.groups) {
+        for (let k = start; k < start + count; k += 3) { const t = k + ''; assert.ok(!seen.has(t), 'dvakrát'); seen.set(t, own[u.idx[k]]); if (materialIndex < 16) assert.equal(own[u.idx[k]], materialIndex) }
+      }
+      const drawn = new Map(); for (const i of seen.values()) drawn.set(i, (drawn.get(i) || 0) + 3)
+      u.boxes.forEach((b, i) => {
+        if (!b || !view.intersectsBox(b)) return
+        const near = b.distanceToPoint(cam.position) < detail; some++
+        assert.equal(drawn.get(i), near ? u.groups[i * 2 + 1] : u.at[i + 1] - u.at[i], 'čtverec chybí nebo má jinou podrobnost')
+      })
+      assert.equal(m.visible, m.geometry.groups.length > 0); if (drawn.size < u.boxes.filter(Boolean).length) less++
+    }
+  }
+  assert.ok(some > 300 && less > 20, `záběr ${some}, ořezáno ${less}`)
+})
+
+test('do ostré mapy stínů jde každý čtverec, který do ní sahá', () => {
+  const casters = { children: world.map(m => ({ userData: { m }, visible: false, geometry: { boundingBox: m.geometry.boundingBox, range: null, setDrawRange(a, n) { this.range = [a, a + n] } } })) }
+  for (const [x, z] of [[100, 100], [400, 400], [1000, 1200], [800, 800], [1400, 300], [9000, 9000]]) {
+    const q = new THREE.Box3(new THREE.Vector3(x - 70, -1e4, z - 70), new THREE.Vector3(x + 70, 1e4, z + 70)); H.castNear.call({ casters }, b => q.intersectsBox(b))
+    for (const c of casters.children) { const u = c.userData.m.userData; u.boxes.forEach((b, i) => { if (b && q.intersectsBox(b)) assert.ok(c.visible && c.geometry.range[0] <= u.groups[i * 2] && c.geometry.range[1] >= u.groups[i * 2] + u.groups[i * 2 + 1]) }); if (x > 5000) assert.ok(!c.visible) }
   }
 })
 

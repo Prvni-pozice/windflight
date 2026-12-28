@@ -55,8 +55,8 @@ export const roofTone = c => { const l = c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1, s
 /**
  * @param d dlaždice OSM { buildings, churches }
  * @param o { x0, z0, size, sizeZ, ground(x,z), dsm n×n | null, col pn×pn RGBA | null, meta }
- * @returns [{ cells: [{ pos, col, fac, idx, far, groups, list, foot }] }, transfer]
- *   idx = nejdřív všechno hrubé (far indexů, kreslí se zdálky), pak totéž po čtvercích 200 m i s komíny a vikýři (groups)
+ * @returns [{ cells: [{ pos, col, fac, idx, far, at, groups, list, foot }] }, transfer]
+ *   idx = nejdřív všechno hrubé (far indexů, kreslí se zdálky; čtverec i od at[i] do at[i + 1]), pak totéž po čtvercích 200 m i s komíny a vikýři (groups)
  */
 export function buildHouses(d, o) {
   const cells = Array.from({ length: 4 }, () => ({ p: [], c: [], f: [], main: Array.from({ length: 16 }, () => []), fine: Array.from({ length: 16 }, () => []), list: [], foot: [] }))
@@ -96,11 +96,11 @@ export function buildHouses(d, o) {
   cells.forEach((c, q) => {
     if (!c.list.length) return
     const n = c.p.length / 3, A = n < 65536 ? Uint16Array : Uint32Array, far = c.main.reduce((s, a) => s + a.length, 0)
-    const idx = new A(far * 2 + c.fine.reduce((s, a) => s + a.length, 0)), groups = new Uint32Array(32)
+    const idx = new A(far * 2 + c.fine.reduce((s, a) => s + a.length, 0)), groups = new Uint32Array(32), at = new Uint32Array(17)
     let k = 0
-    for (const a of c.main) { idx.set(a, k); k += a.length }
+    c.main.forEach((a, i) => { idx.set(a, k); at[i + 1] = k += a.length })
     for (let i = 0; i < 16; i++) { groups[i * 2] = k; idx.set(c.main[i], k); k += c.main[i].length; idx.set(c.fine[i], k); k += c.fine[i].length; groups[i * 2 + 1] = k - groups[i * 2] }
-    const r = { pos: new Float32Array(c.p), col: new Uint8Array(c.c), fac: new Int16Array(c.f), idx, groups, list: new Float32Array(c.list), foot: new Float32Array(c.foot) }
+    const r = { pos: new Float32Array(c.p), col: new Uint8Array(c.c), fac: new Int16Array(c.f), idx, at, groups, list: new Float32Array(c.list), foot: new Float32Array(c.foot) }
     for (const i in r) transfer.push(r[i].buffer)
     res.push({ ...r, far, q })
   })
