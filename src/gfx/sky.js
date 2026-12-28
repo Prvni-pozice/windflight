@@ -56,6 +56,83 @@ class HeatEffect extends Effect {
   }
 }
 
+const STRIPS = 8, KEEP = 0.85 // po kolika snímcích je hotová mapa stínu mraků; kolik zůstává z předchozí
+const HALF = { 2: [1e4, 6e4], 3: [8500, 2e4, 6.5e4] } // m, poloviční strany výřezů podle jejich počtu
+
+/**
+ * Stín mraků (na krajinu, na mraky samé i pro paprsky světla). Knihovna ho počítá
+ * každý snímek celý, protože její výřezy jezdí s pohledem kamery — na vyšších
+ * stupních to byla víc než polovina ceny oblohy. Mraky se ale za vteřinu skoro
+ * nehnou: tady výřezy stojí kolem kamery bez ohledu na to, kam se dívá, mapa se
+ * počítá po pruzích a teprve hotová se vymění. Zrnění se ztratí prolnutím
+ * s předchozí mapou, dřív na to byl další průchod se šesti cíli.
+ */
+class CloudShade {
+  constructor(clouds, patch) {
+    this.clouds = clouds; this.p = clouds.shadowPass; this.m = clouds.shadowMaps
+    this.x = new THREE.Vector3(); this.y = new THREE.Vector3(); this.z = new THREE.Vector3(); this.cam = new THREE.Vector3(); this.v = new THREE.Vector3()
+    this.next = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, half: 1, matrix: new THREE.Matrix4() }))
+    this.strip = 0; this.age = 0 // age = kolik map už je prolnutých; 0 = začít znovu
+    clouds.shadow.temporalPass = false
+    const mat = this.p.currentMaterial, u = this.u = { uOld: { value: null }, uOff: { value: this.next.map(() => new THREE.Vector2()) }, uKeep: { value: 0 } }
+    Object.assign(mat.uniforms, u)
+    patch(mat, 'uniform mat4 inverseShadowMatrices[CASCADE_COUNT];', 'uniform mat4 inverseShadowMatrices[CASCADE_COUNT];\nuniform highp sampler2DArray uOld; uniform vec2 uOff[4]; uniform float uKeep;')
+    patch(mat, 'outputColor = color;', `if (uKeep > 0.0) { vec2 h = vUv + uOff[cascadeIndex]; if (h == clamp(h, 0.0, 1.0)) color = mix(color, texture(uOld, vec3(h, float(cascadeIndex))), uKeep); }
+  outputColor = color;`)
+    // výřez vybrat podle toho, do kterého místo padne, ne podle hloubky v záběru
+    const paint = clouds.cloudsPass.currentMaterial
+    patch(paint, 'float readShadowOpticalDepth(', `int shadeBox(vec3 w, float jitter) {
+  for (int i = 0; i < SHADOW_CASCADE_COUNT; ++i) { vec2 d = abs(getShadowUv(w, i) - 0.5); if (max(d.x, d.y) < 0.49 - 0.04 * jitter) return i; }
+  return -1;
+}
+float readShadowOpticalDepth(`)
+    const own = paint.fragmentShader.split(/getFadedCascadeIndex\(\s*viewMatrix,\s*worldPosition,[^;]*\);/)
+    if (own.length !== 3) throw new Error('mraky: shader se změnil, oprava nesedí') // ladicí barvy a skutečné čtení
+    paint.fragmentShader = own.join('shadeBox(worldPosition, jitter);')
+    this.m.update = cam => cam.getWorldPosition(this.cam)
+    this.p.update = r => this.update(r)
+  }
+
+  /** Slunce nebo počasí se změnily → starou mapu zahodit. */
+  reset() { this.age = 0 }
+
+  _begin(sun) { // kam postavit příští výřezy
+    const { x, y, z, cam, m, v } = this, size = m.mapSize.x, inv = this.p.currentMaterial.uniforms.inverseShadowMatrices.value
+    z.copy(sun); x.set(z.z, 0, -z.x).normalize(); y.crossVectors(z, x)
+    const jump = this.age && Math.hypot(cam.dot(x) - this.next[0].x, cam.dot(y) - this.next[0].y) > this.next[0].half * 0.2
+    if (jump) this.age = 0
+    for (let i = 0; i < m.cascadeCount; i++) {
+      const n = this.next[i], half = n.half = HALF[m.cascadeCount][i], texel = 2 * half / size, ox = n.x, oy = n.y
+      n.x = Math.round(cam.dot(x) / texel) * texel; n.y = Math.round(cam.dot(y) / texel) * texel // celé body, ať se prolnutím nerozmaže
+      this.u.uOff.value[i].set(n.x - ox, n.y - oy).divideScalar(2 * half)
+      n.matrix.set(x.x / half, x.y / half, x.z / half, -n.x / half, y.x / half, y.y / half, y.z / half, -n.y / half, 0, 0, 0, 0, 0, 0, 0, 1)
+      // paprsky vycházejí z roviny, která je i spodním okrajem nad nejvyššími mraky
+      const far = (12000 + half * Math.hypot(z.x, z.z)) / Math.max(0.05, z.y)
+      v.copy(x).multiplyScalar(n.x).addScaledVector(y, n.y).addScaledVector(z, cam.dot(z) + far)
+      inv[i].makeBasis(x.clone().multiplyScalar(half), y.clone().multiplyScalar(half), z.clone().negate()).setPosition(v.addScaledVector(z, -1))
+    }
+    this.u.uKeep.value = this.age ? Math.min(KEEP, this.age / (this.age + 1)) : 0
+    this.u.uOld.value = this.p.currentRenderTarget.texture
+    this.p.currentMaterial.uniforms.frame.value++
+  }
+
+  update(renderer) {
+    const { p, m } = this, now = p.currentRenderTarget, { width: w, height: h, depth: d } = now
+    if (!this.back) this.back = now.clone()
+    if (this.back.width !== w || this.back.depth !== d) { this.back.setSize(w, h, d); renderer.initRenderTarget(now); renderer.initRenderTarget(this.back); this.age = 0 }
+    if (!this.age) this.strip = 0
+    if (!this.strip) this._begin(this.sun)
+    const all = this.age < 8, k = h / STRIPS, b = this.back // prvních pár map (start, nový den) celé, ať se zrnění hned vyhladí
+    b.scissorTest = true; b.scissor.set(0, all ? 0 : this.strip * k, w, all ? h : k)
+    p.currentPass.render(renderer, null, b)
+    this.strip = all ? 0 : (this.strip + 1) % STRIPS
+    if (this.strip) return
+    this.age++
+    p.currentRenderTarget = b; this.back = now
+    for (let i = 0; i < d; i++) m.cascades[i].matrix.copy(this.next[i].matrix)
+  }
+}
+
 const cumulus = (o = {}) => ({ channel: 'r', altitude: 1500, height: 750, densityScale: 0.2, shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35, coverageFilterWidth: 0.6, shadow: true, ...o })
 const none = channel => ({ channel, height: 0, densityScale: 0 })
 
@@ -154,10 +231,9 @@ export class Sky {
     const bad = v => `if (any(equal(floatBitsToUint(${v}) & uvec4(0x7f800000u), uvec4(0x7f800000u)))) ${v} = `
     patch(clouds.shadowPass.currentMaterial, 'outputColor = color;', `${bad('color')} vec4(6.0e4, 0.0, 0.0, 0.0);\n  if (color.x < 0.0) color = vec4(6.0e4, 0.0, 0.0, 0.0);\n  color = min(color, vec4(6.0e4)); outputColor = color;`)
     patch(clouds.cloudsPass.currentMaterial, 'outputColor = color;', `${bad('color')} vec4(0.0);\n  outputColor = color;`)
-    patch(clouds.shadowPass.currentMaterial, 'outputDepthVelocity = vec3(color.x, velocity);', 'outputDepthVelocity = vec3(color.x, clamp(velocity, -8192.0, 8192.0));')
-    patch(clouds.shadowPass.resolveMaterial, 'vec4 clippedHistory =', `${bad('history')} current;\n  vec4 clippedHistory =`)
     patch(clouds.cloudsPass.resolveMaterial, 'vec4 clippedColor =', `${bad('historyColor')} currentColor;\n  vec4 clippedColor =`)
 
+    this.shade = new CloudShade(clouds, patch); this.shade.sun = this.sun
 
     const air = this.air = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: false, ...atm })
     air.worldToECEFMatrix.copy(this.toECEF)
@@ -188,19 +264,19 @@ export class Sky {
     c.qualityPreset = o.clouds
     c.resolutionScale = o.cloudScale
     c.temporalUpscale = true
-    c.shadow.maxFar = 60000
     c.clouds.maxRayDistance = o.cloudFar
     c.clouds.maxShadowLengthRayDistance = 6e4
     this.composer.multisampling = o.msaa
     this.toneFlare.enabled = o.flare; this.tonePlain.enabled = !o.flare
     if (this.light.shadow.mapSize.x !== o.shadow) { this.light.shadow.mapSize.setScalar(o.shadow); this.light.shadow.map?.dispose(); this.light.shadow.map = null }
     if (this.w) this.setWeather(this.w)
+    this.shade.reset()
   }
 
   /** @param w { base: spodek kumulů, high: 0–1 vysoká oblačnost, rain: 0–1, fog: null | { from, top, strength }, haze } */
   setWeather(w) {
     const c = this.clouds
-    this.w = w
+    this.w = w; this.shade.reset()
     c.coverage = 0.33
     c.cloudLayers.set([
       cumulus({ altitude: w.base, height: 720 }),
@@ -221,7 +297,7 @@ export class Sky {
   setSun(dir) {
     this.sun.copy(dir); this.sunECEF.copy(dir).applyMatrix3(this.rot).normalize()
     for (const m of [this.skyMat, this.clouds, this.air, this.light]) m.sunDirection.copy(this.sunECEF)
-    U.uSunDir.value.copy(dir)
+    U.uSunDir.value.copy(dir); this.shade.reset()
     const e = this.elevation = Math.asin(dir.y) / RAD
     // expozice: oko si na šero zvykne
     this.exposure = e > 25 ? 4.9 : e > 8 ? 4.9 + (25 - e) / 17 * 5.6 : e > 0 ? 10.5 + (8 - e) / 8 * 6 : 16.5 + Math.min(6, -e) * 9
