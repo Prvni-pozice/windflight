@@ -15,7 +15,7 @@ import { Photos } from './photos.js'
 import { LEVELS } from './levels.js'
 import { IMAGERY } from '../geo.js'
 
-const ZMIN = 9, SEGS = [8, 16, 32], MAX = 1024 // nejvíc dlaždic na obraze od jedné hustoty
+const ZMIN = 9, ZMAX = 19, SEGS = [8, 16, 32], MAX = 1024 // nejvíc dlaždic na obraze od jedné hustoty
 const FLOATS = 11, H = new Float64Array(25)
 export const CANOPY_LIFT = 0.62 // jaký díl výšky lesa zvedne povrch
 const LIFT = `float lift(float c) { c *= 51.0; return c * ${CANOPY_LIFT} * smoothstep(3.0, 10.0, c); }\n`
@@ -77,14 +77,16 @@ const PHOTO = /* glsl */`
   if (vPhoto.x < -0.5) miss = 1.0;
   vec3 raw = ph.rgb; ph.rgb = wfColor(raw, vPhoto.y);
   if (miss > 0.0) {
-    vec2 c = q - uMap.xy;
-    vec3 f = textureGrad(uFarPhoto, c / ${FAR.toFixed(1)} + 0.5, qx / ${FAR.toFixed(1)}, qy / ${FAR.toFixed(1)}).rgb, fb = wfColor(f, 3.0);
+    vec2 c = q - uMap.xy; vec3 b = vec3(0.0), fb = b; float far = 1.0;
     if (inMap(q)) {
-      vec3 b = textureGrad(uBase, c * uMap.zw + 0.5, qx * uMap.zw, qy * uMap.zw).rgb;
-      float far = uBaseKind < 0.5 ? smoothstep(0.9, 0.96, min(b.r, min(b.g, b.b))) : 0.0;
-      fb = mix(wfColor(b, uBaseKind), fb, far); f = mix(b, f, far);
+      b = textureGrad(uBase, c * uMap.zw + 0.5, qx * uMap.zw, qy * uMap.zw).rgb; fb = wfColor(b, uBaseKind);
+      far = uBaseKind < 0.5 ? smoothstep(0.9, 0.96, min(b.r, min(b.g, b.b))) : 0.0;
     }
-    ph.rgb = mix(ph.rgb, fb, miss); raw = mix(raw, f, miss);
+    if (far > 0.0) {
+      vec3 f = textureGrad(uFarPhoto, c / ${FAR.toFixed(1)} + 0.5, qx / ${FAR.toFixed(1)}, qy / ${FAR.toFixed(1)}).rgb;
+      b = mix(b, f, far); fb = mix(fb, wfColor(f, 3.0), far);
+    }
+    ph.rgb = mix(ph.rgb, fb, miss); raw = mix(raw, b, miss);
   }
   diffuseColor.rgb = ph.rgb;`
 
@@ -220,10 +222,11 @@ export class Ground {
     n.stale = false; n.box.min.set(n.ox, lo - pad, n.oz); n.box.max.set(n.ox + n.sx, hi + pad + 45, n.oz + n.sz)
   }
 
-  /** Nejřidší mřížka, která se od přesného tvaru nikde neliší o víc než asi bod obrazu. */
+  /** Nejřidší mřížka, která se od přesného tvaru nikde neliší o víc než asi bod obrazu; hustší než výšky samy nemá smysl. */
   _seg(n) {
     const may = this.tol * n.size
-    return n.err * 2.3 < may || n.size < 8.5 * this.step ? 0 : n.err < may || n.size < 17 * this.step ? 1 : 2
+    if (n.err * 2.3 < may || n.size < 16 * this.step) return 0
+    return n.err < may || n.size < 32 * this.step ? 1 : 2
   }
 
   _mesh() {
@@ -309,17 +312,25 @@ export class Ground {
   /** Stupeň kvality se pozná podle jemnosti dělení (detail v levels.js). */
   setDetail(d) {
     const L = Object.values(LEVELS).find(l => l.detail === d)
-    this.detail = d; this.maxZoom = L.zoom // dlaždice se dělí, když je blíž než detail × její velikost
+    this.detail = d // dlaždice se dělí, když je blíž než detail × její velikost
     // vzdálenost v násobcích velikosti, na které se má dlaždice už krýt s hrubší sousední mřížkou
     this.U.uMorph.value.set(2 * d * 0.72, 2 * d * 0.97)
     this.photos.resize(L.tiles, L.aniso); this.U.uPhoto.value = this.photos.tex
     for (const n of this.nodes.values()) if (n.layer >= this.photos.n) { n.layer = -1; n.state = 0 }
   }
 
-  /** Uvolnit vrstvu nejdéle nepoužitého snímku; false = všechny jsou právě na obraze. */
+  /**
+   * Uvolnit vrstvu jednoho snímku; false = všechny jsou právě na obraze. Napřed ty, ke
+   * kterým se dělení už nedostane, pak ten, co ze záběru zmizel nejpozději: v kroužení se
+   * na něj dojde nejdýl. (Nejdéle nepoužitý je v kruhu zrovna ten, který přijde na řadu.)
+   */
   _evict() {
-    let o = null
-    for (const n of this.nodes.values()) if (n.layer >= 0 && n.used < this.frame - 1 && (!o || n.used < o.used)) o = n
+    let o = null, best = -Infinity
+    for (const n of this.nodes.values()) {
+      if (n.layer < 0 || n.used >= this.frame - 1) continue
+      const k = n.seen < this.frame - 1 ? 1e9 - n.used : n.used < this.frame - 40 ? n.used : -n.used // těsně za okrajem až nakonec, pohled se kýve
+      if (k > best) { best = k; o = n }
+    }
     if (!o) return false
     this.photos.free.push(o.layer); o.layer = -1; o.state = 0
     return true
@@ -349,7 +360,7 @@ export class Ground {
       n.seen = this.frame
       if (n.stale && fix-- > 0) this._box(n)
       const d = n.box.distanceToPoint(cam)
-      if (z < this.maxZoom && d < n.size * q) {
+      if (z < ZMAX && d < n.size * q) {
         for (let k = 0; k < 4; k++) visit(z + 1, x * 2 + (k & 1), y * 2 + (k >> 1), n, up)
         return
       }

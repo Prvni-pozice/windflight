@@ -183,5 +183,16 @@ await test('změna krajiny přepočítá právě čtverce, kam z ní může dopa
   }
 })
 
+await test('v plné paměti ustoupí nejdřív snímek, na který se dojde nejpozději', async () => {
+  const { Ground } = await import('../src/gfx/ground.js')
+  const N = (seen, used, layer = 1) => ({ seen, used, layer, state: 2 })
+  const visible = N(1000, 1000), justLeft = N(1000, 990), recent = N(1000, 900), old = N(1000, 300), gone = N(700, 700), empty = N(1000, 100, -1)
+  const g = { frame: 1000, photos: { free: [] }, nodes: new Map([visible, justLeft, recent, old, gone, empty].entries()) }
+  const order = [gone, recent, old, justLeft]
+  for (const n of order) { assert.equal(Ground.prototype._evict.call(g), true); assert.equal(n.layer, -1); assert.equal(n.state, 0) }
+  assert.equal(Ground.prototype._evict.call(g), false, 'snímek na obraze se nesmí uvolnit')
+  assert.equal(visible.layer, 1); assert.equal(g.photos.free.length, order.length)
+})
+
 void THREE
 console.log(`OK — detail kolem kluzáku a měření (${n} testů)`)
