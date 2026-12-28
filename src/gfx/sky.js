@@ -235,6 +235,16 @@ export class Sky {
     patch(clouds.cloudsPass.currentMaterial, 'outputColor = color;', `${bad('color')} vec4(0.0);\n  outputColor = color;`)
     patch(clouds.cloudsPass.resolveMaterial, 'vec4 clippedColor =', `${bad('historyColor')} currentColor;\n  vec4 clippedColor =`)
 
+    // Mezi vrstvami mraků (nad kumuly pod cirry) knihovna krokuje po desítkách metrů prázdnem.
+    // Skočit rovnou na okraj další vrstvy; rozptyl začátku kroku zůstává, ať nevzniknou pruhy.
+    const paint = clouds.cloudsPass.currentMaterial
+    patch(paint, `    if (insideLayerIntervals(height)) {
+      stepSize *= perspectiveStepScale;
+      rayDistance += mix(stepSize, maxStepSize, min(1.0, mipLevel));`, `    if (insideLayerIntervals(height)) {
+      float up = dot(position, rayDirection) / (height + bottomRadius), edge = up > 0.0 ? 1.0e6 : -1.0e6;
+      for (int k = 0; k < 3; ++k) if (height > minIntervalHeights[k] && height < maxIntervalHeights[k]) edge = up > 0.0 ? maxIntervalHeights[k] : minIntervalHeights[k];
+      float go = mix(stepSize, maxStepSize, min(1.0, mipLevel)), leap = max(go, min(0.98 * (edge - height) / (abs(up) > 1.0e-4 ? up : 1.0e-4), 3.0e4) + stepSize * (jitter - 0.5));
+      stepSize *= 1.0 + (perspectiveStepScale - 1.0) * leap / go; rayDistance += leap;`)
     this.shade = new CloudShade(clouds, patch); this.shade.sun = this.sun
 
     const air = this.air = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: false, ...atm })
