@@ -133,7 +133,8 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
   kolem letadla (4–6 m). `Terrain.surfaceAt` = tahle viditelná výška, na ní
   se přistává a naráží; `heightAt` zůstává hrubá mřížka pro termiku, tratě
   a AI, aby měli všichni stejné podmínky. Sklon pro osvětlení je
-  předpočítaný v textuře (`_slope`), v shaderu stojí jedno čtení.
+  předpočítaný v textuře (`_slope`), v shaderu stojí jedno čtení. Drahá
+  filtrace podle směru se zapíná jen v dálce a naplocho (`slope`).
 - **Shader terénu** čte jen to, co na místě opravdu je (les, voda, sníh, šum
   zblízka). Ve větvích vždy `textureLod`/`textureGrad`: obyčejné čtení
   překladač pro Windows vytáhne ven a platí se všude.
@@ -158,6 +159,15 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
   zůstane barva z palety, nic se nehádá.
 - **Stíny**: mraky (`shading.js`), hřebeny a kraje lesů (`sunmask.js`), domy
   v širokém okolí (`cityshadow.js`; mapa se překreslí jen po kusu cesty).
+- **Kreslí se jen to, co je vidět**: domy se vybírají po čtvercích 200 m
+  (`Houses._pick`), každý s podrobností podle své vzdálenosti, sousední jdou
+  jedním voláním. Stíny vrhají přes dvojníky se stejnými body
+  (`Houses.casters`): do ostré mapy (140 m kolem letadla) jdou jen čtverce
+  a stromy, které do ní sahají (`World._shadows`). Pořadí: letadlo, domy,
+  stromy a drahý povrch země až nakonec, tam, kde ho nic nezakrývá.
+- **Vzduch** (`airlut.js`): opar mezi kamerou a krajinou se počítá do malé
+  tabulky (směr × vzdálenost) a v obraze se jen prolíná, i s paprsky mezi
+  mraky. Od přesného výpočtu z knihovny ho nejde rozeznat.
 - **Větroně** (`glider-model.js`): pět typů z profilů, kormidla se hýbou
   podle řízení, v kabině živé budíky.
 - **Motorová letadla** (`plane-model.js`, `plane-fx.js`): Edge 540 a F-15

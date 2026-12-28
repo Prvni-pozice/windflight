@@ -81,6 +81,8 @@ export class Houses {
         sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCol = aCol; vFac = vec4(aFac.xy / 32.0, aFac.zw);')
         sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', SKIN)
           .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.16, wfGlass * 0.9);')
+          // drsná zeď a střecha: odlesk oblohy vyjde stejně jako její rozptyl, zvlášť se čte jen u skla
+          .replace('#include <lights_fragment_maps>', 'iblIrradiance += getIBLIrradiance(geometryNormal);\n radiance += wfGlass > 0.02 ? getIBLRadiance(geometryViewDir, geometryNormal, material.roughness) : iblIrradiance * RECIPROCAL_PI;')
           .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += wfGlow * 0.14;')
       },
     })

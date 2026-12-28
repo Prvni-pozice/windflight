@@ -285,7 +285,7 @@ export class Sky {
     // rozptyl vyšších řádů se čte zvlášť jen kvůli paprskům mezi mraky; bez nich se ve vzorci
     // přesně vyruší a stál by třetinu čtení tabulek
     c.higherOrderScatteringTexture = this.air.higherOrderScatteringTexture = c.lightShafts ? this.higher : null
-    this.lut.set(!c.lightShafts)
+    this.lut.shafts(c.lightShafts)
     this.composer.multisampling = o.msaa
     this.toneFlare.enabled = o.flare; this.tonePlain.enabled = !o.flare
     if (this.light.shadow.mapSize.x !== o.shadow) { this.light.shadow.mapSize.setScalar(o.shadow); this.light.shadow.map?.dispose(); this.light.shadow.map = null }

@@ -66,7 +66,7 @@ float cityShade(vec3 w, float nl) { // nl = jak zpříma na plochu slunce svít�
 float landShade(vec3 p) {
   vec2 uv = (p.xz - uMap.xy) * uMap.zw + 0.5;
   vec2 e = smoothstep(vec2(0.0), vec2(0.02), uv) * smoothstep(vec2(0.0), vec2(0.02), 1.0 - uv);
-  return mix(1.0, texture2D(uSunMask, uv).r, e.x * e.y * uSunMaskOn);
+  return mix(1.0, textureLod(uSunMask, uv, 0.0).r, e.x * e.y * uSunMaskOn);
 }
 // kolik je na místě sněhu: nad sněhovou čarou, na stěnách ho ubývá (up = svislá složka normály)
 float snowAt(float h, float up, float noise) {
@@ -97,8 +97,9 @@ export function lit(mat, o = {}) {
     sh.fragmentShader = 'varying vec3 vWorldP;\n' + GLSL_LIGHT + (o.head || '') + '\n' + sh.fragmentShader
       .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(
         'getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight );
-        float wfSun = cloudShade(vWorldP) * (${land}) * cityShade(vWorldP, dot(geometryNormal, directLight.direction));
-        directLight.color *= wfSun;
+        float wfNl = dot(geometryNormal, directLight.direction), wfSun = 0.0;
+        if (${o.back ? 'true' : 'wfNl > 0.0'}) { wfSun = ${land}; if (wfSun > 0.0) wfSun *= cloudShade(vWorldP) * cityShade(vWorldP, wfNl); } // odvrácená strana: stíny se nečtou
+        directLight.color *= wfSun; directLight.visible = directLight.visible && wfSun > 0.0;
         ${o.back ? `reflectedLight.directDiffuse += directLight.color * diffuseColor.rgb * ${o.back.toFixed(2)} * pow(max(0.0, dot(-geometryViewDir, directLight.direction)), 3.0);` : ''}`))
     // rozptýlené světlo z oblohy je čistě modré; odrazy od okolí ho doopravdy zklidní
     sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', '#include <aomap_fragment>\n reflectedLight.indirectDiffuse = mix(vec3(dot(reflectedLight.indirectDiffuse, vec3(0.3, 0.6, 0.1))) * vec3(1.06, 1.0, 0.9), reflectedLight.indirectDiffuse, 0.4);')
@@ -141,13 +142,18 @@ float landRough(highp vec2 p) { // nejbližší bod bez prolínání: jen na odh
 // čte jen ta, která tu platí; dx, dy = změna p na sousední bod obrazu (uvnitř
 // větve si ji grafika sama spolehlivě nespočítá).
 uniform sampler2D uCoreG, uFarG, uFineG;
+vec2 slope(sampler2D t, highp vec2 uv, vec2 dx, vec2 dy) {
+  vec2 n = vec2(textureSize(t, 0)); float a = dot(dx * n, dx * n), b = dot(dy * n, dy * n), s = max(a, b);
+  // bod obrazu menší než bod mapy nebo skoro kolmý pohled: prosté čtení dá totéž co filtrace podle směru, jen mnohem levněji
+  return s < max(1.0, 1.7 * min(a, b)) ? textureLod(t, uv, 0.5 * log2(max(s, 1.0))).rg : textureGrad(t, uv, dx, dy).rg;
+}
 vec2 landG(highp vec2 p, vec2 dx, vec2 dy) {
   highp vec2 u = (p - uFineR.xy) * uFineR.z, q = p - uMap.xy; vec2 m = abs(q) * uMap.zw * 2.0, e = min(u, uFineR.w - 1.0 - u) / max(uFineR.w, 1.0);
   float w = uFineR.w > 0.5 ? smoothstep(0.01, 0.08, min(e.x, e.y)) : 0.0, c = 1.0 - smoothstep(0.96, 0.998, max(m.x, m.y));
   vec2 g = vec2(0.0);
-  if (w > 0.0) { float k = uFineR.z / uFineR.w; g = w * textureGrad(uFineG, (u + 0.5) / uFineR.w, dx * k, dy * k).rg; }
-  if (w < 1.0 && c > 0.0) g += (1.0 - w) * c * textureGrad(uCoreG, q * uMap.zw + 0.5, dx * uMap.zw, dy * uMap.zw).rg;
-  if (w < 1.0 && c < 1.0) g += (1.0 - w) * (1.0 - c) * textureGrad(uFarG, q / ${FAR.toFixed(1)} + 0.5, dx / ${FAR.toFixed(1)}, dy / ${FAR.toFixed(1)}).rg;
+  if (w > 0.0) { float k = uFineR.z / uFineR.w; g = w * slope(uFineG, (u + 0.5) / uFineR.w, dx * k, dy * k); }
+  if (w < 1.0 && c > 0.0) g += (1.0 - w) * c * slope(uCoreG, q * uMap.zw + 0.5, dx * uMap.zw, dy * uMap.zw);
+  if (w < 1.0 && c < 1.0) g += (1.0 - w) * (1.0 - c) * slope(uFarG, q / ${FAR.toFixed(1)} + 0.5, dx / ${FAR.toFixed(1)}, dy / ${FAR.toFixed(1)});
   return g;
 }
 bool inMap(vec2 p) { vec2 m = abs(p - uMap.xy) * uMap.zw; return max(m.x, m.y) < 0.4995; }`
