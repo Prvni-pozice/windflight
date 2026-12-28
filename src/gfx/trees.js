@@ -97,7 +97,10 @@ function treeGeometry(kind, dense = 1) {
       quad([at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)], [nn, nn, nn, nn], [[0.5, 1], [1, 1], [1, 0], [0.5, 0]], [k * 0.8, k * 0.8, k * 1.1, k * 1.1])
     }
   }
-  const g = new THREE.BufferGeometry()
+  // kmen a každá druhá plocha napřed: do mapy stínů stačí ty (viz _cell), koruna je i tak neprůhledná
+  const first = q => q < 30 || (q / 6 & 1), half = I.filter((_, q) => first(q))
+  I.push(...half, ...I.filter((_, q) => !first(q))); I.splice(0, I.length / 2)
+  const g = new THREE.BufferGeometry(); g.userData.cast = half.length
   g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3))
   g.setAttribute('uv', new THREE.Float32BufferAttribute(T, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setIndex(I)
   return g
@@ -225,6 +228,14 @@ void main() {
   gl_FragColor = vec4(directionalLights[0].color * vG.x * (alb * (ndl + vG.y) + ndl * 0.018) + amb, 1.0);
 }`
 
+/** Matný povrch: odlesk nahradí stálé 1,8 %. Vyjde totéž, jen o čtyři čtení textur na bod levněji. */
+const matte = s => s
+  .replace('#include <lights_physical_pars_fragment>', /* glsl */`#include <lights_physical_pars_fragment>
+    #undef RE_Direct
+    #undef RE_IndirectSpecular
+    #define RE_Direct(light, p, n, v, c, m, r) { vec3 e = saturate(dot(n, light.direction)) * light.color * RECIPROCAL_PI; r.directDiffuse += e * m.diffuseContribution; r.directSpecular += e * 0.018; }`)
+  .replace('#include <lights_fragment_end>', 'irradiance += iblIrradiance; reflectedLight.indirectSpecular += iblIrradiance * RECIPROCAL_PI * 0.018;\n#include <lights_fragment_end>')
+
 export class Trees {
   constructor(scene, world, renderer) { // world = Land
     this.world = world; this.renderer = renderer; this.radius = 2400; this.nearR = 130
@@ -258,7 +269,7 @@ export class Trees {
       key: 'treenear', back: 0.3, land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 8.0)',
       patch(sh) { // plochy listí mají světlo podle tvaru koruny, ne podle natočení
         stand(sh)
-        sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.66, 0.72), snowAt(vWorldP.y, 1.0, 0.5) * 0.62 * smoothstep(-0.1, 0.8, (vec4(normal, 0.0) * viewMatrix).y));')
+        sh.fragmentShader = matte(sh.fragmentShader).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.66, 0.72), snowAt(vWorldP.y, 1.0, 0.5) * 0.62 * smoothstep(-0.1, 0.8, (vec4(normal, 0.0) * viewMatrix).y));')
       },
     })
     this.castMat = new THREE.MeshDepthMaterial({ map, alphaTest: 0.4 })
@@ -352,6 +363,8 @@ export class Trees {
       for (let k = 0; k < pos.length; k += 4) { const y = pos[k + 1] / 65535 * RY; lo = Math.min(lo, y); hi = Math.max(hi, y + pos[k + 3] / 65535 * RH) }
       const m = this._mesh(c, this.geos[t], pos, pick(c.tint), pick(c.info), new THREE.Sphere(new THREE.Vector3(((q % SUB) + 0.5) * CELL - CH / 2, (lo + hi) / 2, ((q / SUB | 0) + 0.5) * CELL - CH / 2), Math.hypot(CELL * 0.71 + 5, (hi - lo) / 2)), this.nearMat)
       m.castShadow = m.receiveShadow = true; m.customDepthMaterial = this.castMat
+      m.onBeforeShadow = () => { m.geometry.drawRange.count = this.geos[t].userData.cast }
+      m.onAfterShadow = () => { m.geometry.drawRange.count = Infinity }
       this.nearGroup.add(m)
       return m
     }).filter(Boolean)
