@@ -264,13 +264,17 @@ export class Trees {
           vec3 transformed = position * th; transformed.xz = tr * transformed.xz * (0.88 + 0.25 * fract(aInfo.w * 7.3));
           transformed = tb - modelMatrix[3].xyz + (isNear(tb, th) ? transformed : vec3(0.0));`)
         .replace('#include <defaultnormal_vertex>', 'objectNormal.xz = tr * objectNormal.xz;\n#include <defaultnormal_vertex>')
-        .replace('#include <color_vertex>', `#include <color_vertex>\n vColor.rgb *= aTint.rgb * ${RT};`)
+        .replace('#include <color_vertex>', `#include <color_vertex>\n vBare = vec3(aInfo.y, color.g, position.y); vColor.rgb *= aTint.rgb * ${RT};`)
     }
     this.nearMat = lit(new THREE.MeshStandardMaterial({ map, alphaTest: 0.4, vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }), {
-      key: 'treenear', back: 0.3, land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 8.0)',
+      key: 'treenear', vertHead: 'varying vec3 vBare;', head: 'varying vec3 vBare;', back: 0.3, land: 'landShade(vWorldP + vec3(uSunDir.x, 0.0, uSunDir.z) * 8.0)',
       patch(sh) { // plochy listí mají světlo podle tvaru koruny, ne podle natočení
         stand(sh)
-        sh.fragmentShader = matte(sh.fragmentShader).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.66, 0.72), snowAt(vWorldP.y, 1.0, 0.5) * 0.62 * smoothstep(-0.1, 0.8, (vec4(normal, 0.0) * viewMatrix).y));')
+        sh.fragmentShader = matte(sh.fragmentShader).replace('#include <normal_fragment_begin>', /* glsl */`vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;
+          // v zimě totéž co farFragment, ať strom na přechodu nezmění barvu: listnáče bez listí, na smrcích sníh hlavně nahoře
+          float sn = snowAt(vWorldP.y, 1.0, 0.5), br = sampledDiffuseColor.g * vBare.y;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.115, 0.095, 0.08) * (0.4 + 2.2 * br), sn * vBare.x);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.56, 0.60, 0.66), sn * (0.05 + 0.5 * smoothstep(0.35, 0.95, vBare.z) * smoothstep(0.06, 0.3, br)) * (1.0 - 0.55 * vBare.x));`)
       },
     })
     this.castMat = new THREE.MeshDepthMaterial({ map, alphaTest: 0.4 })
