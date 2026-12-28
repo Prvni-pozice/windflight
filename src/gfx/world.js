@@ -42,9 +42,9 @@ export class World {
     this.ground = new Ground(scene, land, renderer)
     this.houses = new Houses(scene, land)
     this.trees = new Trees(scene, land, renderer)
-    this.mask = new SunMask(renderer, land, LEVELS[this.level].mask)
+    this.mask = new SunMask(renderer, land, 512)
     land.onChange = (what, rect, keep) => {
-      this.mask.refresh()
+      this.mask.refresh(rect); this.nextMask?.refresh(rect)
       if (what !== 'surf') this.ground.heightsChanged(rect, keep)
       if (what === 'far') return
       this.trees.changed(rect, keep)
@@ -65,7 +65,26 @@ export class World {
     this.sky.setOvercast(cc * cc)
     this.houses.uDusk.value = Math.max(0, Math.min(1, (7 - o.elev) / 11))
     U.uSnowLine.value = o.snowLine ?? 99999; U.uSnow.value = o.snowLine == null ? 0 : 0.94
-    this.mask.update(this.sky.sun, true)
+    this._maskFrom(this.sky.sun)
+  }
+
+  /**
+   * Nové stíny krajiny: hned jen hrubé, plné rozlišení se dopočítá po čtvercích za běhu.
+   * Celá mapa naráz jsou miliardy čtení a slabší grafika u nich stála i vteřiny.
+   */
+  _maskFrom(sun, coarse = true) {
+    this.nextMask?.dispose(); this.nextMask = null
+    if (coarse) { if (this.mask.size > 512) { this.mask.dispose(); this.mask = new SunMask(this.renderer, this.land, 512) } this.mask.update(sun, true) }
+    const size = LEVELS[this.level].mask; if (this.mask.size === size) return
+    const shown = U.uSunMask.value
+    this.nextMask = new SunMask(this.renderer, this.land, size); U.uSunMask.value = shown // než bude hotová, platí dosavadní
+  }
+
+  _maskStep() {
+    const m = this.nextMask, sun = this.sky.sun
+    if (!m) { this.mask.update(sun); return }
+    m.update(sun)
+    if (m.tile < 0) { this.mask.dispose(); this.mask = m; this.nextMask = null }
   }
 
   setLevel(level) {
@@ -76,7 +95,7 @@ export class World {
     this.houses.radius = L.houses; this.houses.sharp = L.sharp
     this.land.setFine(...L.fine)
     this.sky.applyQuality(L)
-    if (this.mask.size !== L.mask) { this.mask.dispose(); this.mask = new SunMask(this.renderer, this.land, L.mask); this.mask.update(this.sky.sun, true) }
+    if ((this.nextMask || this.mask).size !== L.mask) this._maskFrom(this.sky.sun, false)
     this.resize()
   }
 
@@ -121,7 +140,7 @@ export class World {
     const cam = this.camera.position, L = LEVELS[this.level]
     U.uTime.value = time; U.uCam.value.copy(cam)
     this.land.update(focus.x, focus.z, L.reach)
-    this.mask.update(this.sky.sun)
+    this._maskStep()
     this.ground.update(this.camera, this.renderer.domElement.height)
     this.trees.update(cam, 2)
     this.houses.update(cam, cam.y - this.land.ground(cam.x, cam.z))
@@ -202,8 +221,9 @@ export class World {
     for (let i = 0; performance.now() - t < ms; i++) {
       this.land.update(focus.x, focus.z, LEVELS[this.level].reach)
       this.ground.update(cam, innerHeight)
+      for (let k = 0; k < 12 && this.nextMask; k++) this._maskStep()
       const a = this.trees.update(cam.position, 6), b = this.houses.update(cam.position, 200)
-      if (i > 6 && a && b && this.ground.pending < 6) break
+      if (i > 6 && a && b && this.ground.pending < 6 && !this.nextMask) break
       await new Promise(r => setTimeout(r, 60))
     }
     this.warming = false
