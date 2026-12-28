@@ -48,7 +48,7 @@ export class World {
     this.trees = new Trees(scene, land, renderer)
     this.mask = new SunMask(renderer, land, LEVELS[this.level].mask)
     land.onChange = (what, rect, keep) => {
-      this.mask.refresh()
+      this.mask.refresh(rect)
       if (what !== 'surf') this.ground.heightsChanged(rect, keep)
       if (what === 'far') return
       this.trees.changed(rect, keep)
@@ -76,7 +76,7 @@ export class World {
   setLevel(level) {
     this.level = level
     const L = LEVELS[level]
-    this.ground.setDetail(L.detail)
+    this.ground.setDetail(L)
     this.trees.setQuality(L.trees, L.near)
     this.houses.setQuality(L); this.city.setQuality(L.city)
     this.land.setFine(...L.fine)

@@ -163,5 +163,36 @@ await test('každá předvolba má zapečenou krajinu a ta sedí na svou mapu', 
   }
 })
 
+await test('změna krajiny přepočítá právě čtverce, kam z ní může dopadnout stín', async () => {
+  const { SunMask } = await import('../src/gfx/sunmask.js')
+  const m = Object.create(SunMask.prototype); Object.assign(m, { n: 16, land: { sx: 35000, sz: 31000 }, reach: 4500, rise: 460 })
+  const w = 35000 / 16, h = 31000 / 16, r = [9000, 12000, 13200, 16100]
+  for (const [az, el] of [[90, 8], [215, 3], [300, 25], [0, 60]]) { // slunce nad obzorem ve stupních
+    const a = az * Math.PI / 180, e = el * Math.PI / 180, k = Math.min(4500, 460 / Math.tan(e))
+    m.dir = new THREE.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e))
+    for (let i = 0; i < 256; i++) {
+      let hit = false // hrubou silou: z bodů čtverce ke slunci
+      for (let u = 0; u <= 20 && !hit; u++) for (let v = 0; v <= 20 && !hit; v++) for (let t = 0; t <= k; t += k / 40) {
+        const x = (i % 16 + u / 20) * w + Math.sin(a) * t, z = ((i >> 4) + v / 20) * h - Math.cos(a) * t
+        if (x > r[0] && x < r[2] && z > r[1] && z < r[3]) { hit = true; break }
+      }
+      if (hit) assert.ok(m._hit(i, r), `slunce ${az}°/${el}°: čtverec ${i} chybí`)
+    }
+    const count = Array.from({ length: 256 }, (_, i) => m._hit(i, r)).filter(Boolean).length
+    assert.ok(count >= 6 && count <= 25, `slunce ${az}°/${el}°: ${count} čtverců`)
+  }
+})
+
+await test('v plné paměti ustoupí nejdřív snímek, na který se dojde nejpozději', async () => {
+  const { Ground } = await import('../src/gfx/ground.js')
+  const N = (seen, used, layer = 1) => ({ seen, used, layer, state: 2 })
+  const visible = N(1000, 1000), justLeft = N(1000, 990), recent = N(1000, 900), old = N(1000, 300), gone = N(700, 700), empty = N(1000, 100, -1)
+  const g = { frame: 1000, photos: { free: [] }, nodes: new Map([visible, justLeft, recent, old, gone, empty].entries()) }
+  const order = [gone, recent, old, justLeft]
+  for (const n of order) { assert.equal(Ground.prototype._evict.call(g), true); assert.equal(n.layer, -1); assert.equal(n.state, 0) }
+  assert.equal(Ground.prototype._evict.call(g), false, 'snímek na obraze se nesmí uvolnit')
+  assert.equal(visible.layer, 1); assert.equal(g.photos.free.length, order.length)
+})
+
 void THREE
 console.log(`OK — detail kolem kluzáku a měření (${n} testů)`)

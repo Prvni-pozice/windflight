@@ -117,11 +117,18 @@ v ukázce „Nebe nad Pelhřimovem“ (`/data/bot/nebe`) a převzala se sem cel�
   ostřejší snímek (ČÚZK / IGN / swisstopo), mimo ně základní snímek mapy
   a za okrajem obzor 200 km. Když blízké snímky chybí, stáhne se napřed
   jeden hrubší pro 16 dlaždic, ať popředí nezůstane rozmazané.
+  Celá krajina jsou 3 volání: dlaždice jsou instance seřazené odpředu a
+  snímky vrstvy jedné textury (`photos.js`, strop paměti = `tiles`
+  v `levels.js`). Mřížka má 8, 16 nebo 32 dílků podle toho, o kolik bodů
+  obrazu by se řidší spletla.
 - **Výšky** (`land.js`, `worker.js`): 2048² na celou mapu + jemný výřez
   kolem letadla (4–6 m). `Terrain.surfaceAt` = tahle viditelná výška, na ní
   se přistává a naráží; `heightAt` zůstává hrubá mřížka pro termiku, tratě
   a AI, aby měli všichni stejné podmínky. Sklon pro osvětlení je
   předpočítaný v textuře (`_slope`), v shaderu stojí jedno čtení.
+- **Shader terénu** čte jen to, co na místě opravdu je (les, voda, sníh, šum
+  zblízka). Ve větvích vždy `textureLod`/`textureGrad`: obyčejné čtení
+  překladač pro Windows vytáhne ven a platí se všude.
 - **Lesy** (`trees.js`): stojí tam, kde je vidí model povrchu ČÚZK (v Alpách
   LiDAR IGN), ve skutečné výšce; barva a druh ze snímku. Blízko 3D, dál
   obrázky ze čtyř úhlů, nejdál zvednutý terén. Do korun i střech se naráží.

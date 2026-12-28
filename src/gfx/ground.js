@@ -1,6 +1,9 @@
 // ground.js — krajina jako strom dlaždic (CDLOD). Každá dlaždice je tatáž
 // mřížka, výšky si čte ve vertex shaderu z textur; blíž ke kameře jsou
 // dlaždice menší a snímek ostřejší (z10 až z19: ČÚZK, IGN, swisstopo).
+// Kreslí se po instancích od nejbližší k nejvzdálenější, ať se body schované za
+// kopcem vůbec nepočítají. Hustota mřížky (8, 16, 32) se řídí členitostí: rovina
+// vypadá stejně i s šestnáctinou trojúhelníků.
 // Kde ostrý snímek není (za hranicí), kreslí se základní snímek mapy.
 //
 // Lesy zvedají povrch na část výšky porostu: z dálky je vidět jejich hmota
@@ -8,9 +11,11 @@
 import * as THREE from 'three'
 import { FAR, touched } from './codec.js'
 import { lit, GLSL_HEIGHT } from './shading.js'
+import { Photos } from './photos.js'
 import { IMAGERY } from '../geo.js'
 
-const ZMIN = 9, ZMAX = 19, SEG = 32
+const ZMIN = 9, ZMAX = 19, SEGS = [8, 16, 32], MAX = 1024 // nejvíc dlaždic na obraze od jedné hustoty
+const FLOATS = 11, H = new Float64Array(25)
 export const CANOPY_LIFT = 0.62 // jaký díl výšky lesa zvedne povrch
 const LIFT = `float lift(float c) { c *= 51.0; return c * ${CANOPY_LIFT} * smoothstep(3.0, 10.0, c); }\n`
 // odkud brát ostré snímky, v pořadí; číslo = způsob doladění barev ve wfColor
@@ -27,18 +32,18 @@ function gridGeometry(n) {
     const a = j * w + i
     idx.push(a, a + w, a + 1, a + 1, a + w, a + w + 1)
   }
-  const g = new THREE.BufferGeometry()
+  const g = new THREE.InstancedBufferGeometry()
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
   g.setIndex(idx)
   return g
 }
 
 const HEAD = /* glsl */`
-uniform sampler2D uPhoto; uniform vec4 uPhotoRect; uniform sampler2D uNoise; uniform float uPhotoKind, uBaseKind;
-uniform sampler2D uBase, uFarPhoto;
+uniform mediump sampler2DArray uPhoto; uniform sampler2D uNoise, uBase, uFarPhoto; uniform float uBaseKind;
+varying highp vec2 vPuv; varying vec2 vPhoto; // místo ve snímku; vrstva (−1 = bez snímku) a druh barev
 ${GLSL_HEIGHT}
 ${LIFT}
-bool kindIsSnow() { return uPhotoKind > 0.5; }
+float white(vec3 c) { return smoothstep(0.94, 0.985, min(c.r, min(c.g, c.b))); }
 vec3 wfColor(vec3 c, float kind) {
   if (kind > 0.5) { // Alpy: snímky jsou světlejší a barevnější než od ČÚZK
     float l = dot(c, vec3(0.25, 0.65, 0.1));
@@ -60,53 +65,134 @@ vec3 wfColor(vec3 c, float kind) {
   return c;
 }`
 
+const PHOTO = /* glsl */`
+  highp vec2 q = vWorldP.xz; vec2 qx = dFdx(q), qy = dFdy(q);
+  float px = 0.5 * log2(abs(qx.x * qy.y - qx.y * qy.x) + 1e-7); // velikost bodu obrazu na zemi (log2 m)
+  vec3 at = vec3(vPuv, max(vPhoto.x, 0.0));
+  vec4 ph = texture(uPhoto, at);
+  // čistá bílá nebo průhledná = tady ostrý snímek není → základní mapa, za okrajem obzor
+  float miss = max(1.0 - ph.a, white(ph.rgb));
+  if (miss > 0.0 && vPhoto.y > 0.5) miss = max(1.0 - ph.a, white(textureLod(uPhoto, at, 5.0).rgb)); // v horách je bílý i sníh → rozhoduje okolí
+  if (vPhoto.x < -0.5) miss = 1.0;
+  vec3 raw = ph.rgb; ph.rgb = wfColor(raw, vPhoto.y);
+  if (miss > 0.0) {
+    vec2 c = q - uMap.xy; vec3 b = vec3(0.0), fb = b; float far = 1.0;
+    if (inMap(q)) {
+      b = textureGrad(uBase, c * uMap.zw + 0.5, qx * uMap.zw, qy * uMap.zw).rgb; fb = wfColor(b, uBaseKind);
+      far = uBaseKind < 0.5 ? smoothstep(0.9, 0.96, min(b.r, min(b.g, b.b))) : 0.0;
+    }
+    if (far > 0.0) {
+      vec3 f = textureGrad(uFarPhoto, c / ${FAR.toFixed(1)} + 0.5, qx / ${FAR.toFixed(1)}, qy / ${FAR.toFixed(1)}).rgb;
+      b = mix(b, f, far); fb = mix(fb, wfColor(f, 3.0), far);
+    }
+    ph.rgb = mix(ph.rgb, fb, miss); raw = mix(raw, b, miss);
+  }
+  diffuseColor.rgb = ph.rgb;`
+
+// Čtení uvnitř větví mají předem daný stupeň zmenšení (textureLod, textureGrad):
+// jinak je překladač pro Windows vytáhne ven a čte se všechno všude.
 const NORMAL = /* glsl */`
-  float wfUp = 1.0;
-  vec4 wfS = surfAt(vWorldP.xz);
-  float wfDist = distance(vWorldP, uCam);
-  float wfWater = smoothstep(0.42, 0.6, wfS.b) * (inMap(vWorldP.xz) ? 1.0 : 0.0);
+  #define NOISE(P) textureLod(uNoise, q / P, px + 8.0 - log2(P))
+  vec2 su = (q - uMap.xy) * uMap.zw + 0.5;
+  float wfIn = inMap(q) ? 1.0 : 0.0, wfDist = distance(vWorldP, uCam);
+  vec4 wfS = texture2D(uSurf, su) * wfIn;
+  float wfWater = smoothstep(0.42, 0.6, wfS.g);
   { // most přes řeku je na snímku světlý a šedý → není to hladina
     float hi = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), lo = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
     wfWater *= 1.0 - smoothstep(0.16, 0.3, hi) * (1.0 - smoothstep(0.25, 0.5, (hi - lo) / hi));
     wfWater *= 1.0 - 0.9 * snowAt(vWorldP.y, 1.0, 0.5); // nad sněhovou čarou jsou rybníky zamrzlé
   }
-  float wfCan = wfS.r * 51.0;
-  float wfWood = smoothstep(2.0, 6.0, wfCan);
+  float wfWood = smoothstep(2.0, 6.0, wfS.r * 51.0);
+  vec3 wfN;
   {
-    float e = clamp(wfDist * 0.004, 5.0, 220.0);
-    vec2 q = vWorldP.xz;
-    float a = lift(surfAt(q - vec2(e, 0.0)).r) - lift(surfAt(q + vec2(e, 0.0)).r), b = lift(surfAt(q - vec2(0.0, e)).r) - lift(surfAt(q + vec2(0.0, e)).r);
-    vec2 sl = landG(q);
-    vec3 n = normalize(vec3(a / (2.0 * e) - sl.x, 1.0, b / (2.0 * e) - sl.y)); wfUp = n.y;
-    // koruny: hrbolatý povrch lesa
-    vec2 r = texture2D(uNoise, q / 46.0).rg - 0.5, r2 = texture2D(uNoise, q / 260.0 + 0.3).rg - 0.5;
-    n.xz += (r * 2.4 + r2 * 0.9) * wfWood * (1.0 - smoothstep(2500.0, 9000.0, wfDist));
-    if (wfWater > 0.01) {
-      vec2 w1 = texture2D(uNoise, q / 9.0 + uTime * vec2(0.035, 0.02)).rg - 0.5, w2 = texture2D(uNoise, q / 31.0 - uTime * vec2(0.012, 0.019)).rg - 0.5;
-      float calm = 1.0 / (1.0 + wfDist / 700.0);
-      n = mix(n, normalize(vec3((w1 * 0.05 + w2 * 0.045) * (0.35 + calm), 1.0).xzy), wfWater);
-    }
-    normal = normalize((viewMatrix * vec4(normalize(n), 0.0)).xyz);
+    float e = clamp(wfDist * 0.006, 7.5, 300.0), c = lift(wfS.r);
+    vec2 sl = landG(q, qx, qy) - (vec2(c) - vec2(lift(texture2D(uSurf, su + vec2(e * uMap.z, 0.0)).r), lift(texture2D(uSurf, su + vec2(0.0, e * uMap.w)).r))) * wfIn / e;
+    wfN = normalize(vec3(-sl.x, 1.0, -sl.y));
   }
-  roughnessFactor = mix(roughnessFactor, 0.07 + 0.12 * smoothstep(300.0, 8000.0, wfDist), wfWater);`
+  float wfUp = wfN.y;
+  if (wfWood > 0.0 && wfDist < 9000.0) { // koruny: hrbolatý povrch lesa
+    vec2 r = NOISE(46.0).rg - 0.5, r2 = textureLod(uNoise, q / 260.0 + 0.3, px).rg - 0.5;
+    wfN.xz += (r * 2.4 + r2 * 0.9) * wfWood * (1.0 - smoothstep(2500.0, 9000.0, wfDist));
+  }
+  if (wfWater > 0.01) {
+    vec2 w1 = textureLod(uNoise, q / 9.0 + uTime * vec2(0.035, 0.02), px + 4.8).rg - 0.5, w2 = textureLod(uNoise, q / 31.0 - uTime * vec2(0.012, 0.019), px + 3.0).rg - 0.5;
+    float calm = 1.0 / (1.0 + wfDist / 700.0);
+    wfN = mix(wfN, normalize(vec3((w1 * 0.05 + w2 * 0.045) * (0.35 + calm), 1.0).xzy), wfWater);
+    roughnessFactor = mix(roughnessFactor, 0.07 + 0.12 * smoothstep(300.0, 8000.0, wfDist), wfWater);
+  }
+  wfN = normalize(wfN); normal = normalize((viewMatrix * vec4(wfN, 0.0)).xyz);`
+
+const DETAIL = /* glsl */`
+  // zblízka by byl snímek rozmazaný → jemná kresba trávy a hlíny
+  float near = 1.0 - smoothstep(60.0, 900.0, wfDist), grain = 0.0;
+  if (near > 0.0) {
+    grain = (NOISE(13.0).b - 0.5) * 0.5;
+    if (wfDist < 260.0) grain += (NOISE(2.3).b - 0.5) * 0.55 * (1.0 - smoothstep(30.0, 260.0, wfDist));
+    if (wfDist < 50.0) grain += (NOISE(0.61).b - 0.5) * 0.7 * (1.0 - smoothstep(6.0, 50.0, wfDist));
+    grain *= near; diffuseColor.rgb *= 1.0 + grain * (1.0 - wfWater);
+  }
+  // podrost: zelenohnědá tma pod stromy místo rozmazané fotky korun
+  float wl = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 1.0, 0.45) * (0.012 + wl * 0.42), wfWood * mix(0.6, 0.85, 1.0 - smoothstep(500.0, 3000.0, wfDist)));
+  if (uSnow > 0.0) { // sníh podle skutečné sněhové čáry
+    float sn = snowAt(vWorldP.y, wfUp, NOISE(410.0).b) * (1.0 - wfWater) * (1.0 - 0.45 * wfWood);
+    if (sn > 0.0) {
+      float gr = NOISE(38.0).b, l0 = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
+      // skály, rýhy a vyfoukaná místa ze snímku prosvítají i sněhem, jinak je plochý
+      vec3 soft = miss > 0.5 ? textureLod(uBase, su, max(px + log2(float(textureSize(uBase, 0).x) * uMap.z), 0.0) + 3.0).rgb : textureLod(uPhoto, at, 3.0).rgb;
+      float rock = clamp(1.0 + 1.5 * dot(raw - soft, vec3(0.333)), 0.62, 1.22);
+      sn *= smoothstep(0.12, 0.62, sn + (rock - 1.0) * 1.4); // okraj sněhu kopíruje skály, není rozmazaný
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.77, 0.81, 0.87) * (0.88 + 0.16 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)) * rock * (1.0 + 0.3 * grain), sn);
+      roughnessFactor = mix(roughnessFactor, 0.55, sn);
+    }
+  }
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.022, 0.02) + diffuseColor.rgb * 0.12, wfWater);`
+
+// Světlo. Suchá zem má drsnost 1: odlesk i rozptyl oblohy pak míří do normály,
+// takže výpočet z three.js vyjde stejně na jedno čtení a pár násobení místo
+// šesti čtení. Celý se počítá jen tam, kde se něco leskne (voda, sníh).
+const LIGHT = /* glsl */`
+  IncidentLight directLight; getDirectionalLightInfo(directionalLights[0], directLight);
+  vec3 wfV = normalize(vViewPosition), wfSky = textureCubeUV(envMap, envMapRotation * wfN, 1.0).rgb * envMapIntensity;
+  float nl = saturate(dot(normal, directLight.direction)), nv = saturate(dot(normal, wfV)), wfSun = landShade(vWorldP);
+  if (nl * wfSun > 0.0) {
+    wfSun *= cloudShade(vWorldP);
+    #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+      DirectionalLightShadow s = directionalLightShadows[0];
+      if (receiveShadow) wfSun *= getShadow(directionalShadowMap[0], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, vDirectionalShadowCoord[0]);
+    #endif
+  }
+  directLight.color *= wfSun;
+  if (roughnessFactor > 0.999) {
+    float shine = 0.0165 / (nv + 0.19); // odrazivost oblohy (tabulka dfgLUT pro drsnost 1)
+    reflectedLight.directDiffuse = nl * directLight.color * RECIPROCAL_PI * (diffuseColor.rgb + F_Schlick(0.04, 1.0, sqrt(max(0.0, 0.5 + 0.5 * dot(wfV, directLight.direction)))) * 0.5 / max(nl + nv, 1e-4));
+    reflectedLight.indirectDiffuse = wfSky * diffuseColor.rgb * (1.0 - shine);
+    reflectedLight.indirectSpecular = wfSky * shine;
+  } else {
+    PhysicalMaterial material;
+    material.diffuseColor = material.diffuseContribution = diffuseColor.rgb; material.metalness = 0.0; material.roughness = max(roughnessFactor, 0.0525);
+    material.specularColor = material.specularColorBlended = vec3(0.04); material.specularF90 = 1.0;
+    RE_Direct(directLight, -vViewPosition, normal, wfV, vec3(0.0), material, reflectedLight);
+    RE_IndirectSpecular(getIBLRadiance(wfV, normal, material.roughness), wfSky * PI, vec3(0.0), -vViewPosition, normal, wfV, vec3(0.0), material, reflectedLight);
+  }`
 
 export class Ground {
   constructor(scene, land, renderer) {
     this.land = land; this.frameOf = land.frame; this.src = SOURCES[land.src] || []
     this.group = new THREE.Group(); scene.add(this.group)
-    this.geo = gridGeometry(SEG)
-    this.detail = 2.4 // dlaždice se dělí, když je blíž než detail × její velikost
-    this.maxZoom = ZMAX
-    this.aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy())
     this.nodes = new Map()
-    this.pool = []
-    this.queue = []; this.ready = []; this.loading = 0; this.frame = 0; this.renderer = renderer
+    this.queue = []; this.ready = []; this.loading = 0; this.frame = 0
     this.loaded = 0; this.failed = 0
-    this.frustum = new THREE.Frustum(); this._m = new THREE.Matrix4(); this._b = new THREE.Box3()
-    this.shared = { ...land.U, uNoise: { value: noiseTexture() }, uBaseKind: { value: land.src === 'alps' ? 3 : 0 } }
+    this.frustum = new THREE.Frustum(); this._m = new THREE.Matrix4()
+    this.photos = new Photos(renderer)
+    this.U = {
+      ...land.U, uNoise: { value: noiseTexture() }, uBaseKind: { value: land.src === 'alps' ? 3 : 0 },
+      uPhoto: { value: null }, uMorph: { value: new THREE.Vector2() },
+    }
     const f = this.frameOf, [x0, y0] = f.tileAt(ZMIN, f.cx - FAR / 2, f.cz - FAR / 2), [x1, y1] = f.tileAt(ZMIN, f.cx + FAR / 2, f.cz + FAR / 2)
     this.roots = []
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) this.roots.push([ZMIN, x, y])
+    this.vis = []; this._mesh() // vrstvy pro snímky založí až setDetail()
   }
 
   _node(z, x, y) {
@@ -114,126 +200,76 @@ export class Ground {
     let n = this.nodes.get(key)
     if (!n) {
       const { ox, oz, sx, sz } = this.frameOf.tile(z, x, y), size = Math.max(sx, sz)
-      let lo = Infinity, hi = -Infinity
-      for (let j = 0; j <= 4; j++) for (let i = 0; i <= 4; i++) { const h = this.land.ground(ox + i * sx / 4, oz + j * sz / 4); lo = Math.min(lo, h); hi = Math.max(hi, h) }
-      const pad = Math.min(400, size * 0.12) + 5
-      n = { key, z, x, y, size, ox, oz, sx, sz, box: new THREE.Box3(new THREE.Vector3(ox, lo - pad, oz), new THREE.Vector3(ox + sx, hi + pad + 45, oz + sz)), tex: null, kind: 0, state: 0, seen: 0, mesh: null }
-      this.nodes.set(key, n)
+      // layer = vrstva se snímkem (−1 = nemá), used = kdy byl naposledy na obraze, state: 1 = stahuje se, 2 = má, 3 = není
+      n = { key, z, x, y, size, ox, oz, sx, sz, box: new THREE.Box3(), layer: -1, kind: 0, state: 0, seen: 0, used: 0, d: 0, err: 0, stale: false, up: null, up2: null }
+      this._box(n); this.nodes.set(key, n)
     }
     return n
   }
 
-  _mesh(n) {
-    const m = this.pool.pop() || this._newMesh()
-    const u = m.material.userData.u
-    u.uTile.value.set(n.ox, n.oz, n.sx, n.sz)
-    // vzdálenost, na které se dlaždice má už krýt s hrubší sousední mřížkou
-    u.uMorph.value.set(n.size * 2 * this.detail * 0.72, n.size * 2 * this.detail * 0.97)
-    m.visible = true
-    n.mesh = m; u.src = null
-    this.group.add(m)
+  /** Obálka dlaždice podle výšek v síti 5×5 a z téhož odhad, o kolik metrů by se spletla mřížka 16×16. */
+  _box(n) {
+    let lo = Infinity, hi = -Infinity, c = 0, wood = 0
+    for (let k = 0; k < 25; k++) {
+      const x = n.ox + k % 5 * n.sx / 4, z = n.oz + (k / 5 | 0) * n.sz / 4, h = H[k] = this.land.ground(x, z)
+      lo = Math.min(lo, h); hi = Math.max(hi, h); wood += this.land.trees(x, z) > 4
+    }
+    for (let j = 0; j < 5; j++) for (let i = 1; i < 4; i++) c += (H[j * 5 + i - 1] - 2 * H[j * 5 + i] + H[j * 5 + i + 1]) ** 2 + (H[i * 5 - 5 + j] - 2 * H[i * 5 + j] + H[i * 5 + 5 + j]) ** 2
+    // podíl změřen na mapách Křemešníku, Prahy, Lysé hory a Chamonix
+    n.err = Math.sqrt(c / 30) * 0.08 * 2 ** (0.4 * Math.max(0, 16 - n.z)) + (wood && wood < 25 ? 1.3 : 0) // + kraje lesa
+    const pad = Math.min(400, n.size * 0.12) + 5
+    n.stale = false; n.box.min.set(n.ox, lo - pad, n.oz); n.box.max.set(n.ox + n.sx, hi + pad + 45, n.oz + n.sz)
   }
 
-  _newMesh() {
-    const u = {
-      uTile: { value: new THREE.Vector4() }, uMorph: { value: new THREE.Vector2() },
-      uPhoto: { value: this.land.basePhoto }, uPhotoRect: { value: new THREE.Vector4() }, uPhotoKind: { value: 0 },
-      ...this.shared,
-    }
-    const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 })
-    mat.userData.u = u
-    lit(mat, {
-      key: 'terrain', uniforms: u, ownPosition: true, head: HEAD,
-      vertHead: `uniform vec4 uTile; uniform vec2 uMorph; uniform vec3 uCam; uniform vec4 uMap;\n${GLSL_HEIGHT}\n${LIFT}`,
+  /** Nejřidší mřížka, která se od přesného tvaru nikde neliší o víc než asi bod obrazu; hustší než výšky samy nemá smysl. */
+  _seg(n) {
+    const may = this.tol * n.size
+    if (n.err * 2.3 < may || n.size < 16 * this.step) return 0
+    return n.err < may || n.size < 32 * this.step ? 1 : 2
+  }
+
+  _mesh() {
+    const mat = lit(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }), {
+      key: 'terrain', uniforms: this.U, ownPosition: true, head: HEAD,
+      vertHead: `attribute vec4 aTile, aRect; attribute vec3 aPhoto; varying highp vec2 vPuv; varying vec2 vPhoto; uniform vec2 uMorph; uniform vec3 uCam; uniform vec4 uMap;\n${GLSL_HEIGHT}\n${LIFT}`,
       patch(sh) {
         sh.vertexShader = sh.vertexShader
           .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
           .replace('#include <begin_vertex>', /* glsl */`
             vec2 g = position.xz;
-            vec2 w0 = uTile.xy + g * uTile.zw;
-            float d0 = distance(vec3(w0.x, landRough(w0), w0.y), uCam);
-            float mk = smoothstep(uMorph.x, uMorph.y, d0);
-            g -= fract(g * ${(SEG / 2).toFixed(1)}) / ${(SEG / 2).toFixed(1)} * mk;
-            vec2 wp = uTile.xy + g * uTile.zw;
-            float hh = landH(wp) + lift(surfAt(wp).r) * smoothstep(400.0, 40.0, uTile.z / ${SEG}.0);
-            vec3 transformed = vec3(wp.x, hh - position.y * uTile.z * 0.06, wp.y);
-            vWorldP = vec3(wp.x, hh, wp.y);`)
-        sh.fragmentShader = sh.fragmentShader
-          .replace('#include <map_fragment>', /* glsl */`
-            vec2 puv = (vWorldP.xz - uPhotoRect.xy) * uPhotoRect.zw;
-            vec4 ph = texture2D(uPhoto, puv);
-            // čistá bílá nebo průhledná = tady ostrý snímek není → základní mapa, za okrajem obzor
-            vec3 wide = kindIsSnow() ? textureLod(uPhoto, puv, 5.0).rgb : ph.rgb; // v horách je bílý i sníh → rozhoduje okolí
-            float miss = max(1.0 - ph.a, smoothstep(0.94, 0.985, min(wide.r, min(wide.g, wide.b)))), kind = uPhotoKind;
-            ph.rgb = wfColor(ph.rgb, kind);
-            if (miss > 0.0) {
-              vec2 c = vWorldP.xz - uMap.xy; float pd = distance(vWorldP, uCam);
-              vec3 fb = wfColor(textureLod(uFarPhoto, c / ${FAR.toFixed(1)} + 0.5, clamp(log2(pd / 60000.0), 0.0, 5.0)).rgb, 3.0);
-              if (inMap(vWorldP.xz)) {
-                vec3 b = textureLod(uBase, c * uMap.zw + 0.5, clamp(log2(pd / 9000.0), 0.0, 6.0)).rgb;
-                fb = mix(wfColor(b, uBaseKind), fb, uBaseKind < 0.5 ? smoothstep(0.9, 0.96, min(b.r, min(b.g, b.b))) : 0.0);
-              }
-              ph.rgb = mix(ph.rgb, fb, miss);
-            }
-            diffuseColor.rgb = ph.rgb;`)
+            vec2 w0 = aTile.xy + g * aTile.zw;
+            float d0 = distance(vec3(w0.x, landRough(w0), w0.y), uCam), size = max(aTile.z, aTile.w);
+            g -= fract(g * aPhoto.z) / aPhoto.z * smoothstep(uMorph.x * size, uMorph.y * size, d0);
+            vec2 wp = aTile.xy + g * aTile.zw;
+            float hh = landH(wp);
+            // les v dálce: řidší vrcholy potřebují vyhlazenou mapu, nakonec splyne s terénem
+            if (d0 < 42000.0 && inMap(wp)) hh += lift(textureLod(uSurf, (wp - uMap.xy) * uMap.zw + 0.5, log2(max(d0 / 4000.0, 1.0))).r) * smoothstep(42000.0, 6000.0, d0);
+            vec3 transformed = vec3(wp.x, hh - position.y * aTile.z * 0.06, wp.y);
+            vWorldP = vec3(wp.x, hh, wp.y); vPuv = (wp - aRect.xy) * aRect.zw; vPhoto = aPhoto.xy;`)
+        const fs = sh.fragmentShader, cut = '#include <lights_fragment_end>'
+        sh.fragmentShader = (fs.slice(0, fs.indexOf('#include <lights_physical_fragment>')) + LIGHT + fs.slice(fs.indexOf(cut) + cut.length))
+          .replace('#include <map_fragment>', PHOTO)
           .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness;')
-          .replace('#include <normal_fragment_maps>', NORMAL + /* glsl */`
-            // zblízka by byl snímek rozmazaný → jemná kresba trávy a hlíny
-            float near = 1.0 - smoothstep(60.0, 900.0, wfDist), grain = 0.0;
-            if (near > 0.0) {
-              float n1 = texture2D(uNoise, vWorldP.xz / 2.3).b, n2 = texture2D(uNoise, vWorldP.xz / 13.0).b, n3 = texture2D(uNoise, vWorldP.xz / 0.61).b;
-              float k = (n2 - 0.5) * 0.5 + (n1 - 0.5) * 0.55 * (1.0 - smoothstep(30.0, 260.0, wfDist)) + (n3 - 0.5) * 0.7 * (1.0 - smoothstep(6.0, 50.0, wfDist));
-              grain = k * near; diffuseColor.rgb *= 1.0 + grain * (1.0 - wfWater);
-            }
-            // podrost: zelenohnědá tma pod stromy místo rozmazané fotky korun
-            float wl = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 1.0, 0.45) * (0.012 + wl * 0.42), wfWood * mix(0.6, 0.85, 1.0 - smoothstep(500.0, 3000.0, wfDist)));
-            { // sníh podle skutečné sněhové čáry
-              float sn = snowAt(vWorldP.y, wfUp, texture2D(uNoise, vWorldP.xz / 410.0).b) * (1.0 - wfWater) * (1.0 - 0.45 * wfWood);
-              if (sn > 0.0) {
-                float gr = texture2D(uNoise, vWorldP.xz / 38.0).b, l0 = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-                // skály, rýhy a vyfoukaná místa ze snímku prosvítají i sněhem, jinak je plochý
-                float rock = clamp(1.0 + 1.5 * dot(texture2D(uPhoto, puv).rgb - textureLod(uPhoto, puv, 3.0).rgb, vec3(0.333)), 0.62, 1.22);
-                sn *= smoothstep(0.12, 0.62, sn + (rock - 1.0) * 1.4); // okraj sněhu kopíruje skály, není rozmazaný
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.77, 0.81, 0.87) * (0.88 + 0.16 * gr) * (0.78 + 0.22 * smoothstep(0.02, 0.2, l0)) * rock * (1.0 + 0.3 * grain), sn);
-                roughnessFactor = mix(roughnessFactor, 0.55, sn);
-              }
-            }
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.022, 0.02) + diffuseColor.rgb * 0.12, wfWater);`)
+          .replace('#include <normal_fragment_maps>', NORMAL + DETAIL)
       },
     })
-    const m = new THREE.Mesh(this.geo, mat)
-    m.frustumCulled = false; m.matrixAutoUpdate = false; m.receiveShadow = true
-    return m
+    this.sets = SEGS.map(k => {
+      const g = gridGeometry(k), b = new THREE.InstancedInterleavedBuffer(new Float32Array(MAX * FLOATS), FLOATS)
+      b.setUsage(THREE.DynamicDrawUsage)
+      g.setAttribute('aTile', new THREE.InterleavedBufferAttribute(b, 4, 0)) // roh a rozměr dlaždice
+      g.setAttribute('aRect', new THREE.InterleavedBufferAttribute(b, 4, 4)) // roh a 1/rozměr snímku (může být od předka)
+      g.setAttribute('aPhoto', new THREE.InterleavedBufferAttribute(b, 3, 8)) // vrstva, druh barev, polovina hustoty rodiče = mřížka, do které se přelévá
+      const m = new THREE.Mesh(g, mat)
+      m.frustumCulled = false; m.matrixAutoUpdate = false; m.receiveShadow = true
+      this.group.add(m)
+      return { m, g, b, n: 0 }
+    })
   }
 
-  _release(n) {
-    if (!n.mesh) return
-    this.group.remove(n.mesh); this.pool.push(n.mesh); n.mesh = null
-  }
-
-  /** Snímek dlaždice, nebo nejbližšího předka, který už ho má. Vrací, o kolik stupňů je hrubší. */
+  /** Dlaždice, jejíž snímek se tu použije: sama, nebo nejbližší předek, který ho má. */
   _photo(n) {
-    const u = n.mesh.material.userData.u
-    let z = n.z, x = n.x, y = n.y
-    while (z >= 10) {
-      const p = this.nodes.get(z * 1e14 + x * 1e7 + y)
-      if (p?.tex) {
-        if (u.src !== p) { u.src = p; u.uPhoto.value = p.tex; u.uPhotoRect.value.set(p.ox, p.oz, 1 / p.sx, 1 / p.sz); u.uPhotoKind.value = p.kind }
-        p.seen = this.frame
-        return n.z - z
-      }
-      z--; x >>= 1; y >>= 1
-    }
-    // žádný předek snímek nemá: uvnitř mapy základní, jinak obzor
-    const f = this.frameOf, e = 1, inside = n.ox > -e && n.oz > -e && n.ox + n.sx < f.sx + e && n.oz + n.sz < f.sz + e
-    if (u.src === inside && u.ver === this.land.farPhoto) return 9
-    u.src = inside; u.ver = this.land.farPhoto
-    u.uPhoto.value = inside ? this.land.basePhoto : this.land.farPhoto
-    u.uPhotoKind.value = inside ? this.shared.uBaseKind.value : 3
-    if (inside) u.uPhotoRect.value.set(0, 0, 1 / f.sx, 1 / f.sz)
-    else u.uPhotoRect.value.set(f.cx - FAR / 2, f.cz - FAR / 2, 1 / FAR, 1 / FAR)
-    return 9
+    for (let { z, x, y } = n, p = n; z >= 10; p = this.nodes.get(--z * 1e14 + (x >>= 1) * 1e7 + (y >>= 1))) if (p?.layer >= 0) { p.used = this.frame; return p }
+    return null
   }
 
   _want(n, d) {
@@ -267,62 +303,86 @@ export class Ground {
     throw new Error('bez snímku')
   }
 
-  /** Výšky se změnily: obálky dlaždic spočítat znovu (rect, keep viz land.js). */
+  /** Výšky se změnily: obálky dlaždic spočítat znovu (rect, keep viz land.js) — po troškách v update(). */
   heightsChanged(r, keep) {
-    for (const n of this.nodes.values()) {
-      if (!touched(r, keep, n.ox, n.oz, n.ox + n.sx, n.oz + n.sz)) continue
-      let lo = Infinity, hi = -Infinity
-      for (let j = 0; j <= 4; j++) for (let i = 0; i <= 4; i++) { const h = this.land.ground(n.ox + i * n.sx / 4, n.oz + j * n.sz / 4); lo = Math.min(lo, h); hi = Math.max(hi, h) }
-      const pad = Math.min(400, n.size * 0.12) + 5
-      n.box.min.y = lo - pad; n.box.max.y = hi + pad + 45
-    }
+    for (const n of this.nodes.values()) if (touched(r, keep, n.ox, n.oz, n.ox + n.sx, n.oz + n.sz)) n.stale = true
   }
 
-  /** Jemnost dělení; morfování na ní závisí, dlaždice se založí znovu. */
-  setDetail(d) { this.detail = d; for (const n of this.nodes.values()) this._release(n) }
+  /** @param L stupeň kvality (levels.js) */
+  setDetail(L) {
+    const d = this.detail = L.detail // dlaždice se dělí, když je blíž než detail × její velikost
+    // vzdálenost v násobcích velikosti, na které se má dlaždice už krýt s hrubší sousední mřížkou
+    this.U.uMorph.value.set(2 * d * 0.72, 2 * d * 0.97)
+    const keep = [...this.nodes.values()].filter(n => n.layer >= 0).sort((a, b) => b.used - a.used)
+    this.photos.resize(L.tiles, L.aniso, keep); this.U.uPhoto.value = this.photos.tex
+    for (const n of keep) if (n.layer < 0) n.state = 0
+  }
+
+  /**
+   * Uvolnit vrstvu jednoho snímku; false = všechny jsou právě na obraze. Napřed ty, ke
+   * kterým se dělení už nedostane, pak ten, co ze záběru zmizel nejpozději: v kroužení se
+   * na něj dojde nejdýl. (Nejdéle nepoužitý je v kruhu zrovna ten, který přijde na řadu.)
+   */
+  _evict() {
+    let o = null, best = -Infinity
+    for (const n of this.nodes.values()) {
+      if (n.layer < 0 || n.used >= this.frame - 1) continue
+      const k = n.seen < this.frame - 1 ? 1e9 - n.used : n.used < this.frame - 40 ? n.used : -n.used // těsně za okrajem až nakonec, pohled se kýve
+      if (k > best) { best = k; o = n }
+    }
+    if (!o) return false
+    this.photos.free.push(o.layer); o.layer = -1; o.state = 0
+    return true
+  }
 
   /** Nahrát do grafiky nejvýš pár snímků najednou, jinak obraz cukne. */
   _upload(max = 3) {
     for (const [n, im] of this.ready.splice(0, max)) {
-      const t = new THREE.Texture(im)
-      t.colorSpace = THREE.SRGBColorSpace; t.flipY = false; t.anisotropy = this.aniso
-      t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true
-      t.onUpdate = () => { im.close(); t.onUpdate = null }
-      this.renderer.initTexture(t)
-      n.tex = t; n.state = 2; this.loaded++
+      if (this.nodes.get(n.key) === n && (this.photos.free.length || this._evict())) { n.layer = this.photos.put(im); n.used = this.frame; n.state = 2; this.loaded++ } else n.state = 3
+      im.close()
     }
   }
 
   get pending() { return this.queue.length + this.loading + this.ready.length }
+  get count() { return this.vis.length }
 
   update(camera, heightPx) {
     this.frame++
-    const cam = camera.position
+    const cam = camera.position, q = this.detail, vis = this.vis
+    this.tol = 1.25 * 2 / (camera.projectionMatrix.elements[5] * heightPx) * q // bod obrazu na nejbližším místě dlaždice, díl její velikosti
+    this.step = this.land.fineStep || 6
     this.frustum.setFromProjectionMatrix(this._m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
-    const q = this.detail
-    const draw = new Set()
+    vis.length = 0
+    let fix = 30
     const visit = (z, x, y, up, up2) => { // up2 = dlaždice o dva stupně výš
       const n = this._node(z, x, y)
-      const vis = this.frustum.intersectsBox(n.box)
-      const d = n.box.distanceToPoint(cam)
       n.seen = this.frame
-      if (z < this.maxZoom && d < n.size * q) {
+      if (n.stale && fix-- > 0) this._box(n)
+      const d = n.box.distanceToPoint(cam)
+      if (z < ZMAX && d < n.size * q) {
         for (let k = 0; k < 4; k++) visit(z + 1, x * 2 + (k & 1), y * 2 + (k >> 1), n, up)
         return
       }
-      if (!vis) return
-      this._want(n, d)
-      draw.add(n)
-      if (!n.mesh) this._mesh(n)
-      // hodně hrubé → napřed jeden snímek pro 16 dlaždic, ať popředí nezůstane rozmazané
-      if (this._photo(n) > 2 && up2) this._want(up2, up2.box.distanceToPoint(cam))
+      if (!this.frustum.intersectsBox(n.box)) return
+      this._want(n, d); n.d = d; n.up = up; n.up2 = up2; vis.push(n)
     }
     for (const [z, x, y] of this.roots) visit(z, x, y)
-    for (const n of this.nodes.values()) {
-      if (n.mesh && !draw.has(n)) this._release(n)
-      if (n.seen < this.frame - 900 && n.state !== 1) { n.tex?.dispose(); this.nodes.delete(n.key) }
+    vis.sort((a, b) => a.d - b.d)
+    for (const t of this.sets) t.n = 0
+    for (const n of vis) {
+      const p = this._photo(n), t = this.sets[this._seg(n)], a = t.b.array
+      if (t.n === MAX) continue
+      let o = t.n++ * FLOATS
+      a[o++] = n.ox; a[o++] = n.oz; a[o++] = n.sx; a[o++] = n.sz
+      a[o++] = p ? p.ox : 0; a[o++] = p ? p.oz : 0; a[o++] = p ? 1 / p.sx : 0; a[o++] = p ? 1 / p.sz : 0
+      a[o++] = p ? p.layer : -1; a[o++] = p ? p.kind : 0; a[o] = SEGS[n.up ? this._seg(n.up) : 2] / 2
+      // hodně hrubé → napřed jeden snímek pro 16 dlaždic, ať popředí nezůstane rozmazané
+      if (n.up2 && (!p || n.z - p.z > 2)) this._want(n.up2, n.up2.box.distanceToPoint(cam))
     }
-    this.count = draw.size
+    for (const t of this.sets) { t.g.instanceCount = t.n; t.m.visible = t.n > 0; t.b.clearUpdateRanges(); t.b.addUpdateRange(0, t.n * FLOATS); t.b.needsUpdate = true }
+    if (this.frame % 60 === 0) {
+      for (const n of this.nodes.values()) if (n.seen < this.frame - 900 && n.state !== 1 && n.layer < 0) this.nodes.delete(n.key)
+    }
     this._upload(); this._pump()
   }
 }

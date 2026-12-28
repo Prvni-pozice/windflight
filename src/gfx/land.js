@@ -47,9 +47,11 @@ export class Land {
     }
     this.coreTex = float(this.core, N)
     this.far = new Float32Array(NF * NF).fill(this.game.meta.hmin); this.farTex = float(this.far, NF)
-    const t = this.surfTex = new THREE.DataTexture(this.surf, this.NS, this.NS, THREE.RGBAFormat)
+    // do grafiky jen výška porostu a voda (druh stromů potřebuje jen procesor) → poloviční paměť i přenosy
+    const t = this.surfTex = new THREE.DataTexture(two(this.surf), this.NS, this.NS, THREE.RGFormat)
     t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter
     t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true
+    this.r.initTexture(t); t.generateMipmaps = false; t.image.data = null // dál se mění už jen po blocích
     // základní snímek celé mapy (plátno z online-terrain.js) a snímek obzoru
     const photo = im => { const p = new THREE.Texture(im); p.colorSpace = THREE.SRGBColorSpace; p.flipY = false; p.anisotropy = 8; p.needsUpdate = true; return p }
     this._photo = photo
@@ -143,8 +145,8 @@ export class Land {
       const { data } = await this.ask('surf', { bx, by, n })
       for (let y = 0; y < n; y++) this.surf.set(data.subarray(y * n * 4, y * n * 4 + n * 4), ((by * n + y) * this.NS + bx * n) * 4)
       this.blocks.set(i, 2)
-      const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat); t.needsUpdate = true
-      this.r.copyTextureToTexture(t, this.surfTex, null, new THREE.Vector2(bx * n, by * n)); t.dispose()
+      // zmenšené stupně jen pro tenhle blok; přepočítat je v grafice pro celou mapu by při každém bloku cuklo
+      for (let a = two(data), k = n, l = 0; k; a = half(a, k), k >>= 1, l++) this.r.copyTextureToTexture(new THREE.DataTexture(a, k, k, THREE.RGFormat), this.surfTex, null, new THREE.Vector2(bx * k, by * k), 0, l)
       const w = this.sx / GRID, h = this.sz / GRID
       this.onChange('surf', [bx * w, by * h, (bx + 1) * w, (by + 1) * h])
     } catch (e) {
@@ -214,6 +216,19 @@ export class Land {
     out[0] = this.photo[q]; out[1] = this.photo[q + 1]; out[2] = this.photo[q + 2]
     return out
   }
+}
+
+/** Z bloku lesů a vody jen první a třetí kanál. */
+function two(d) {
+  const a = new Uint8Array(d.length / 2)
+  for (let i = 0, o = 0; i < d.length; i += 4) { a[o++] = d[i]; a[o++] = d[i + 2] }
+  return a
+}
+/** Dvoukanálový čtverec k×k na polovinu. */
+function half(d, k) {
+  const h = k >> 1, a = new Uint8Array(h * h * 2), w = k * 2
+  for (let y = 0, o = 0; y < h; y++) for (let x = 0, i = y * 2 * w; x < h; x++, i += 4) for (let c = 0; c < 2; c++) a[o++] = (d[i + c] + d[i + c + 2] + d[i + c + w] + d[i + c + w + 2] + 2) >> 2
+  return a
 }
 
 /** Hrubé výšky celé mapy z herní mřížky, než dorazí přesné. */
