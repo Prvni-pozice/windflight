@@ -371,6 +371,16 @@
       color: #d9ecfb; background: rgba(8, 20, 32, 0.55); border: 1px solid rgba(255,255,255,0.14);
       padding: 8px 18px; border-radius: 999px; font-size: 0.9rem; font-weight: 600; white-space: nowrap;
     }
+    /* telefon: vejít se mezi název místa a přepínače ovládání, na výšku nad ně */
+    @media (max-width: 900px) and (pointer: coarse) {
+      #gate-info, #free-badge {
+        left: calc(118px + env(safe-area-inset-left, 0)); right: calc(345px + env(safe-area-inset-right, 0));
+        transform: none; width: fit-content; margin: 0 auto; padding: 6px 12px; border-radius: 16px; font-size: 0.78rem; white-space: normal;
+      }
+    }
+    @media (max-width: 640px) and (pointer: coarse) {
+      #gate-info, #free-badge { left: 8px; right: 8px; bottom: calc(92px + env(safe-area-inset-bottom, 0)); }
+    }
     #gate-marker {
       position: fixed; z-index: 9; pointer-events: none; display: none;
       transform: translate(-50%, -50%); flex-direction: column; align-items: center;
