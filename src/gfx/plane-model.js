@@ -256,7 +256,7 @@ function eagle(root, inner, W, { body, accent, ghost }) {
   }
 
   // ── podvozek (jen při pomalém letu nízko) ──
-  const gear = pivot(0, 0, 0)
+  const gear = pivot(0, 0, 0); gear.visible = false // vysune ho až run(); duch letí se zataženým
   for (const [x, z, r, y] of [[0, -4.9, 0.28, -0.75], [-1.45, 1.7, 0.42, -0.85], [1.45, 1.7, 0.42, -0.85]]) {
     const w = new THREE.CylinderGeometry(r, r, x ? 0.26 : 0.18, 22); w.rotateZ(Math.PI / 2); w.translate(x, -2.3 + r, z); add(w, dark, gear)
     const h = new THREE.CylinderGeometry(r * 0.5, r * 0.5, x ? 0.28 : 0.2, 14); h.rotateZ(Math.PI / 2); h.translate(x, -2.3 + r, z); add(h, white, gear)

@@ -49,7 +49,23 @@ export function ready(g) {
   axes(g); g.vel.copy(F).multiplyScalar(g.v)
   g.q.multiply(Q.setFromAxisAngle(X, g.spec.a1g / density(g.pos.y))) // s nosem tak, aby křídlo hned neslo
   g.thr = g.rpm = g.spec.engine === 'jet' ? 0.7 : 0.75
-  g.wx = g.wz = 0; g.path = 0; g.load = 1; g.mach = g.v / soundSpeed(g.pos.y); g.burner = 0
+  g.wx = g.wz = 0; g.path = 0; g.back = false; g.load = 1; g.mach = g.v / soundSpeed(g.pos.y); g.burner = 0
+}
+
+/**
+ * Krajina nekončí hranicí mapy, ale ani nesahá donekonečna: 30 km za ní se letadlo samo
+ * otočí zpátky. Řízení vrátí, až míří domů a má srovnaná křídla — jinak by v náklonu
+ * kroužilo na místě.
+ * @returns řízení autopilota, nebo null = letí hráč (g.back říká, jestli se právě vrací)
+ */
+export function turnBack(g, sizeX, sizeZ) {
+  const cx = sizeX / 2, cz = sizeZ / 2, out = Math.max(Math.abs(g.pos.x - cx) - cx, Math.abs(g.pos.z - cz) - cz)
+  if (out > 30000) g.back = true
+  if (!g.back) return null
+  let off = Math.atan2(cx - g.pos.x, g.pos.z - cz) - g.heading; off = Math.atan2(Math.sin(off), Math.cos(off))
+  if (out < 29000 && Math.abs(off) < 0.3 && Math.abs(g.bank) < 0.3) { g.back = false; return null }
+  const climb = g.vel.y / g.v
+  return { hold: false, roll: clamp((clamp(off * 2, -1.25, 1.25) - g.bank) * 0.8, -1, 1), pitch: Math.abs(climb) > 0.12 ? clamp(climb * 1.5, -0.6, 0.6) * Math.sign(Math.cos(g.bank)) : 0 }
 }
 
 function axes(g) { F.set(0, 0, -1).applyQuaternion(g.q); U.set(0, 1, 0).applyQuaternion(g.q); R.set(1, 0, 0).applyQuaternion(g.q) }

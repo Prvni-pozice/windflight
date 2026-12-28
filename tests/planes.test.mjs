@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { THREE } from './helpers/world.mjs'
 
 const { Glider, AIRCRAFT, GLIDERS } = await import('../src/glider.js')
-const { PLANES, waveDrag } = await import('../src/planes.js')
+const { PLANES, waveDrag, turnBack } = await import('../src/planes.js')
 const { GLIDER_UNLOCK, gliderUnlocked, bestKey, selectGlider, recordFlight, _resetCache } = await import('../src/profile.js')
 
 let n = 0
@@ -78,6 +78,24 @@ test('přistání: pomalu a rovně sedne, střemhlav ne', () => both(id => {
   run(g, 20, g => ({ pitch: Math.max(-1, Math.min(1, (g.vel.y + 2) * 0.12)), roll: 0 }), g => g.landed || g.crashed, flat); assert.ok(g.landed && !g.crashed, `${id} nepřistál`)
   const c = mk(id, 600); run(c, 20, () => ({ pitch: 0.4, roll: 0 }), g => g.landed || g.crashed, flat); assert.ok(c.crashed, `${id} přežil náraz`)
 }))
+
+test('konec světa: letadlo se bez zásahu hráče otočí, srovná a letí domů, ne dokola', () => {
+  const S = [34886, 30961]
+  for (const [id, v, y, hd] of [['edge', 95, 1500, 1.57], ['edge', 95, 1500, 0.7], ['f15', 250, 3000, 1.57], ['f15', 400, 6000, 0.52], ['f15', 600, 11000, 1.57]]) {
+    const g = mk(id, y, id === 'edge' ? 0.75 : v > 300 ? 1 : 0.8); g.reset(new THREE.Vector3(S[0] + 29000, y, 15000), hd); g.vel.setLength(v)
+    let asks = 0, was = false, turned = 0, last = null, far = 0
+    run(g, 240, g => { const a = turnBack(g, ...S); if (g.back && !was) asks++; was = g.back; if (asks && !was) { if (last != null) turned += Math.abs(Math.atan2(Math.sin(g.heading - last), Math.cos(g.heading - last))); last = g.heading } far = Math.max(far, g.pos.x - S[0]); return a || idle() }, g => asks > 1)
+    assert.equal(asks, 1, `${id} ${v} m/s: hranici přeletěl znovu`); assert.ok(turned < 0.4 && Math.abs(g.bank) < 0.05, `${id} ${v} m/s po puštění dál točí`)
+    assert.ok(g.pos.x < S[0] + 28000 && far < 45000, `${id} ${v} m/s neletí domů`)
+  }
+})
+
+test('po restartu nezůstane kouř natažený od nárazu ke startu', () => {
+  const g = mk('edge'), cam = { position: new THREE.Vector3(0, 1000, 50) }
+  for (let i = 0; i < 120; i++) { g.update(1 / 60, idle(), 0, calm, low); g.runFx(1 / 60, cam, calm, 500) }
+  assert.ok(g.smokes[0].pts.length > 5 && g.smokes[0].mesh.visible)
+  g.reset(new THREE.Vector3(9000, 1000, 9000), 0); assert.ok(!g.smokes[0].pts.length && !g.smokes[0].mesh.visible)
+})
 
 test('rekordy: motorová letadla mají svoje, odznaky za plachtění nedostanou', () => {
   const box = {}; globalThis.localStorage = { getItem: k => box[k] ?? null, setItem: (k, v) => { box[k] = v }, removeItem: k => { delete box[k] } }; _resetCache()

@@ -8,6 +8,7 @@ import { Terrain } from './terrain.js'
 import { loadWeather, deriveConditions, sunPosition, sunDirVector, applyUrlOverrides, seasonDate, SEASONS } from './weather.js'
 import { LiftField } from './lift.js'
 import { Glider, AIRCRAFT, polarSink } from './glider.js'
+import { turnBack } from './planes.js'
 import { Gates } from './gates.js'
 import { Vario } from './vario.js'
 import { FlightControls } from './controls.js'
@@ -257,7 +258,7 @@ class Game {
 
     // co patří ke dni, je v jedné skupině, ať se dá vyměnit najednou
     const fresh = old => {
-      old?.removeFromParent(); old?.traverse(o => { o.geometry?.dispose(); o.material?.dispose() })
+      old?.removeFromParent(); old?.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose() })
       const g = new THREE.Group(); this.world.fxScene.add(g); return g
     }
     const fxScene = this.fxDay = fresh(this.fxDay)
@@ -314,9 +315,11 @@ class Game {
    */
   async _setSeason(v = SEASON_NEXT[settings.get('season')] || 'leto') {
     if (v === settings.get('season')) return
+    this._seasonAsk = v
+    if (!SEASONS[v]) this.live ??= await this.weatherP // přepnout, až když je podle čeho; start mezitím platí pro dosavadní období
+    if (this._seasonAsk !== v) return // hráč mezitím vybral jiné
     settings.set('season', v)
     this.ui.setSeason(v)
-    if (!SEASONS[v]) this.live ??= await this.weatherP
     if (this.state !== 'menu') {
       this._setupDay(false)
       this.ui.toast({ leto: '☀️ Léto', zima: '❄️ Zima' }[v] || '🌤 Dnešní počasí', 1400)
@@ -372,7 +375,7 @@ class Game {
     this.runMs = 0 // čas letu se sčítá z kroků simulace → pauza se nepočítá
     const motor = this.glider.spec.engine
     this.stats = { maxAlt: 0, maxClimb: 0, maxSpeed: 0, distM: 0, thermals: 0, gain: 0, motor, maxG: 1, maxMach: 0 }
-    this._sonic = this._out = 0; this._turnBack = false; this.controls.lever = null
+    this._sonic = this._out = 0; this.controls.lever = null
     this._minAlt = this.glider.pos.y
     this._climbRun = 0
     this._climbCounted = false
@@ -654,14 +657,10 @@ class Game {
       this._sonic = 1; this.vario.boom()
       if (navigator.vibrate) navigator.vibrate([60, 40, 120])
     } else if (g.mach < 0.96 && this._sonic === 1) this._sonic = 2 // příště zaduní znovu
-    const cx = t.sizeX / 2, cz = t.sizeZ / 2, out = Math.max(Math.abs(p.x - cx) - cx, Math.abs(p.z - cz) - cz)
-    if (out > 0 && !this._out) { this._out = 1; this.ui.toast('🗺 Za hranicí mapy je krajina už jen zhruba', 3000) }
-    let off = Math.atan2(cx - p.x, p.z - cz) - g.heading; off = Math.atan2(Math.sin(off), Math.cos(off))
-    if (out > 30000 && !this._turnBack) { this._turnBack = true; this.ui.toast('↩ Dál už krajina není, letadlo se samo otáčí zpět', 4200) }
-    if (!this._turnBack) return input
-    if (Math.abs(off) < 0.3) { this._turnBack = false; return input }
-    const climb = g.vel.y / g.v
-    return { hold: false, roll: Math.max(-1, Math.min(1, (Math.max(-1.25, Math.min(1.25, off * 2)) - g.bank) * 0.8)), pitch: Math.abs(climb) > 0.12 ? Math.max(-0.6, Math.min(0.6, climb * 1.5)) * Math.sign(Math.cos(g.bank)) : 0 }
+    if (!this._out && (p.x < 0 || p.z < 0 || p.x > t.sizeX || p.z > t.sizeZ)) { this._out = 1; this.ui.toast('🗺 Za hranicí mapy je krajina už jen zhruba', 3000) }
+    const was = g.back, auto = turnBack(g, t.sizeX, t.sizeZ)
+    if (g.back && !was) this.ui.toast('↩ Dál už krajina není, letadlo se samo otáčí zpět', 4200)
+    return auto || input
   }
 
   /** Výšky se zpřesnily → popisky míst posadit na nový povrch. */
@@ -682,6 +681,10 @@ class Game {
     await this.world.prepare(level).catch(e => console.warn('shadery předem:', e)) // přeloží se pak až při kreslení
     this.changing = false
     if (ORDER.includes(settings.get('quality'))) return // hráč si mezitím vybral sám
+    if (this.state === 'flying' && !this.paused && ORDER.indexOf(level) > ORDER.indexOf(this.world.level)) { // mezitím odstartoval: za letu se nepřidává
+      settings.set('auto', { ...settings.get('auto'), level: this.world.level, scale: this.world.scale })
+      return this.pace.reset()
+    }
     this.world.scale = scale; this.world.setLevel(level)
   }
 
@@ -797,6 +800,7 @@ class Game {
     this.vario.silence()
     this.ghost.hide()
     const wasStall = this.glider.stalled > 0
+    if (this.glider.spec.engine) this.glider.rpm = this.glider.burner = 0 // motor po nárazu stojí
     const free = this.runMode === 'free'
     let proxText = ''
     if (free) {
@@ -804,7 +808,7 @@ class Game {
       const sc = Math.round(this.prox.score)
       const prev = profile().freeBest
       proxText = `🦅 Body za odvahu: ${sc}` + (lost >= 1 ? ` (o ${lost} v banku jsi nárazem přišel)` : '') +
-        (sc > prev && sc > 0 ? ' — nový rekord!' : (prev ? ` · rekord ${prev}` : ''))
+        (sc > prev && sc > 0 && !this.glider.spec.engine ? ' — nový rekord!' : (prev ? ` · rekord ${prev}` : ''))
     }
     this.ui.showCrash({
       gatesDone: this.gates.current, gateTotal: free ? 0 : this.gates.total,

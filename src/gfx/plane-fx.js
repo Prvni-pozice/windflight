@@ -15,7 +15,7 @@ const glow = (o, fragment, vary = '') => new THREE.ShaderMaterial({
 export function propDisc(r) {
   return new THREE.Mesh(new THREE.CircleGeometry(r, 48), glow({}, /* glsl */`
     vec2 p = vU * 2.0 - 1.0; float d = length(p), a = atan(p.y, p.x);
-    float blade = pow(0.5 + 0.5 * cos(3.0 * (a + uA * 0.13)), 6.0);
+    float blade = pow(max(0.0, 0.5 + 0.5 * cos(3.0 * (a + uA * 0.13))), 6.0);
     float tip = smoothstep(0.9, 0.94, d) * smoothstep(1.0, 0.97, d);
     float k = smoothstep(0.14, 0.3, d) * smoothstep(1.0, 0.97, d) * (0.07 + 0.14 * blade);
     gl_FragColor = vec4(mix(vec3(0.1, 0.11, 0.13), vec3(0.95, 0.75, 0.1), tip), (k + tip * 0.2) * smoothstep(0.2, 0.5, uK));`))
@@ -27,9 +27,9 @@ export function flame() {
   const g = mergeGeometries([1, 0.66, 0.34].map(k => { const c = new THREE.CylinderGeometry(0.1 * k, 0.42 * k, 6.4 * (0.55 + 0.45 * k), 24, 12, true); c.rotateX(Math.PI / 2); c.translate(0, 0, 3.2 * (0.55 + 0.45 * k)); return c }))
   return new THREE.Mesh(g, glow({ blending: THREE.AdditiveBlending }, /* glsl */`
     float v = vU.y, core = 0.16 + 0.6 * pow(vF, 1.6), flick = 0.9 + 0.1 * sin(uT * 61.0 + v * 30.0) * sin(uT * 37.0);
-    float dia = 0.55 + 0.45 * pow(0.5 + 0.5 * cos(v * 38.0 - 0.6), 3.0);
+    float dia = 0.55 + 0.45 * pow(max(0.0, 0.5 + 0.5 * cos(v * 38.0 - 0.6)), 3.0);
     vec3 c = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.42, 0.12), smoothstep(0.0, 0.5, v)); c = mix(c, vec3(0.42, 0.4, 0.95), smoothstep(0.5, 1.0, v) * 0.5);
-    gl_FragColor = vec4(c * core * pow(1.0 - v, 1.3) * dia * flick * uK * 1.15, 1.0);`))
+    gl_FragColor = vec4(c * core * pow(max(0.0, 1.0 - v), 1.3) * dia * flick * uK * 1.15, 1.0);`))
 }
 
 /** Oblak sražené páry za křídlem těsně pod rychlostí zvuku. */
@@ -39,7 +39,7 @@ export function vapour() {
   return new THREE.Mesh(g, glow({}, /* glsl */`
     float a = vU.x * 6.2832, v = vU.y;
     float n = 0.7 + 0.16 * sin(a * 5.0 + uT * 7.0 + sin(a * 3.0) * 2.0) * sin(v * 7.0 - uT * 11.0) + 0.1 * sin(a * 13.0 + v * 6.0 - uT * 9.0);
-    gl_FragColor = vec4(vec3(0.96, 0.98, 1.0), uK * n * smoothstep(0.0, 0.25, v) * pow(1.0 - v, 0.8) * 0.62);`))
+    gl_FragColor = vec4(vec3(0.96, 0.98, 1.0), uK * n * smoothstep(0.0, 0.25, v) * pow(max(0.0, 1.0 - v), 0.8) * 0.62);`))
 }
 
 /**

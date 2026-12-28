@@ -112,9 +112,12 @@ export class Glider {
   _wearFx() {
     const u = this.model.userData
     if (u.fx) this.fxScene.add(u.fx)
-    this.smokes?.forEach(s => { s.mesh.visible = false; s.pts.length = 0 })
+    this._clearSmoke()
     if (u.smoke && !this.smokes) this.smokes = [0, 1].map(() => new Smoke(this.fxScene))
   }
+
+  /** Začíná se jinde → stará stopa by se natáhla přes celou krajinu. */
+  _clearSmoke() { this.smokes?.forEach(s => { s.mesh.visible = false; s.pts.length = 0 }) }
 
   /** Každý snímek letu: vrtule, plamen, podvozek a kouř. */
   runFx(dt, camera, wind, agl) {
@@ -138,6 +141,7 @@ export class Glider {
     this.crashed = false
     this.landed = false
     if (this.spec.engine) ready(this)
+    this._clearSmoke()
     if (this.model) this.syncModel()
   }
 

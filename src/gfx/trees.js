@@ -221,7 +221,7 @@ void main() {
   // listí není hladká koule: okraj koruny nesmí zčernat
   vec2 n = t.gb * 2.0 - 1.0; n.x *= vG.w;
   vec3 N = vec3(n * 0.62, sqrt(max(0.0, 1.0 - dot(n, n))) * 0.6 + 0.4);
-  N = normalize(N + 0.3 * vec3(0.0, sqrt(1.0 - vTint.w * vTint.w), vTint.w));
+  N = normalize(N + 0.3 * vec3(0.0, sqrt(max(0.0, 1.0 - vTint.w * vTint.w)), vTint.w));
   float ndl = max(0.0, dot(N, vL)) * RECIPROCAL_PI;
   // 0,018 = odlesk drsného povrchu; dohromady vyjde totéž co MeshStandardMaterial, jen bez pěti čtení textur
   vec3 amb = vAmb * alb;

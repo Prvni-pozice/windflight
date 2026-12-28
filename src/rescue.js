@@ -31,7 +31,8 @@ export function guard(level, giveUp) {
   let lost = 0 // 1 = grafiku vzal na pozadí, 2 = před očima (nejspíš moc práce → příště níž)
   const again = () => {
     if (!lost || document.hidden) return
-    lost === 2 ? mark() : put(null)
+    if (lost === 1) { put(null); return location.reload() } // návrat z pozadí je běžný, i několikrát po sobě
+    mark()
     const last = +sessionStorage.getItem(MARK) || 0; sessionStorage.setItem(MARK, Date.now())
     if (Date.now() - last < 60000) giveUp(); else location.reload()
   }

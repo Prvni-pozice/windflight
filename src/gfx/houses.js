@@ -134,7 +134,8 @@ export class Houses {
   /** Zblízka se drobnostmi (a po čtvercích se skutečnými střechami), zdálky jen hrubé tvary jedním voláním. */
   _near(m, p) {
     const s = m.geometry.boundingSphere, d = p.distanceTo(s.center) - s.radius * 0.7, u = m.userData
-    const mode = d < this.roofR ? 2 : d < this.detail ? 1 : 0
+    const mode = this.roofR && d < this.roofR ? 2 : // uvnitř bloku je d záporné
+      d < this.detail ? 1 : 0
     if (mode === u.mode) return
     u.mode = mode
     m.geometry.setDrawRange(mode ? u.far : 0, mode ? Infinity : u.far)
