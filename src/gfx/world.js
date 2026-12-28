@@ -37,7 +37,10 @@ export class World {
    */
   async load({ sky, far }) {
     const soft = (p, what) => p.catch(e => console.warn(`${what} nenačteno:`, e.message))
-    this.sky.build(await sky)
+    const files = await sky
+    // velké tabulky světla a tvary mraků (27 MB) po nahrání do grafiky procesor nepotřebuje
+    for (const t of [...Object.values(files.atm), files.shape]) if (t.isData3DTexture) t.onUpdate = () => { t.image.data = null; t.onUpdate = null }
+    this.sky.build(files)
     const { scene, land, renderer } = this
     this.ground = new Ground(scene, land, renderer)
     this.houses = new Houses(scene, land)
