@@ -79,6 +79,19 @@ test('přistání: pomalu a rovně sedne, střemhlav ne', () => both(id => {
   const c = mk(id, 600); run(c, 20, () => ({ pitch: 0.4, roll: 0 }), g => g.landed || g.crashed, flat); assert.ok(c.crashed, `${id} přežil náraz`)
 }))
 
+test('svíčka: když dochází rychlost, varuje včas a letadlo pořád poslouchá; v přemetu mlčí', () => both(id => {
+  const s = PLANES[id], climb = push => { // nahoru skoro kolmo, pustit knipl a čekat na varování
+    const g = mk(id, 1000, 0.7); run(g, 20, () => ({ pitch: -0.6, roll: 0 }), g => g.theta < -1.48)
+    assert.ok(!g.slow, `${id} varuje moc brzo`); run(g, 60, idle, g => g.slow); assert.ok(g.slow && g.v > s.vStall * 1.3, `${id} varuje pozdě: ${(g.v / s.vStall).toFixed(2)}×`)
+    const q = g.q.clone(); run(g, 1.5, () => ({ pitch: push, roll: 0 })); return q.angleTo(g.q) * 57.3
+  }
+  for (const push of [1, -1]) assert.ok(climb(push) > (id === 'edge' ? 45 : 22), `${id} ve svíčce neposlouchá: ${climb(push).toFixed(0)}°`)
+  const l = mk(id, 2000, 0.75); let turned = 0, warned = false; const last = l.q.clone()
+  run(l, 40, () => ({ pitch: -1, roll: 0 }), g => { turned += last.angleTo(g.q); last.copy(g.q); warned ||= g.slow; return turned > 6.28 }); assert.ok(turned > 6.28 && !warned, `${id} varuje v přemetu`)
+  // ani s kniplem naplno nesmí přetížení přelézt, co drak vydrží
+  const d = mk(id, 6000, 1); run(d, 12, g => ({ pitch: g.theta < 1.3 ? 0.5 : 0, roll: 0 })); let most = 0; run(d, 3, () => ({ pitch: -1, roll: 0 }), g => { most = Math.max(most, g.load); return false }); assert.ok(most < s.nMax * 1.25, `${id} přetížení ${most.toFixed(1)} g`)
+}))
+
 test('konec světa: letadlo se bez zásahu hráče otočí, srovná a letí domů, ne dokola', () => {
   const S = [34886, 30961]
   for (const [id, v, y, hd] of [['edge', 95, 1500, 1.57], ['edge', 95, 1500, 0.7], ['f15', 250, 3000, 1.57], ['f15', 400, 6000, 0.52], ['f15', 600, 11000, 1.57]]) {

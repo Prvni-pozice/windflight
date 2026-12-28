@@ -916,6 +916,7 @@ export class UI {
     const needle = $('vario-needle')
     needle.style.transform = `translateY(${-Math.max(-5, Math.min(5, vario)) * 9}px)`
     $('stall-warn').classList.toggle('show', stalled || slow)
+    put($('stall-warn'), motor ? '⚠ MALÁ RYCHLOST — nos dolů a plyn!' : '⚠ MALÁ RYCHLOST — potlač!')
     if (!this._hudDue(ms)) return false
     put($('hud-time'), formatTime(ms))
     put($('hud-speed'), String(Math.round(speedKmh)))

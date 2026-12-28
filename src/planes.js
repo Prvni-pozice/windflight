@@ -49,7 +49,7 @@ export function ready(g) {
   axes(g); g.vel.copy(F).multiplyScalar(g.v)
   g.q.multiply(Q.setFromAxisAngle(X, g.spec.a1g / density(g.pos.y))) // s nosem tak, aby křídlo hned neslo
   g.thr = g.rpm = g.spec.engine === 'jet' ? 0.7 : 0.75
-  g.wx = g.wz = 0; g.path = 0; g.back = false; g.load = 1; g.mach = g.v / soundSpeed(g.pos.y); g.burner = 0
+  g.wx = g.wz = 0; g.path = 0; g.back = g.slow = false; g.load = 1; g.mach = g.v / soundSpeed(g.pos.y); g.burner = 0
 }
 
 /**
@@ -83,9 +83,10 @@ export function fly(g, dt, input, lift, wind) {
   g.rpm += clamp(g.thr - g.rpm, -s.spool * dt, s.spool * dt)
 
   // ── kormidla ──
-  const bank = Math.atan2(-R.y, U.y), wash = jet ? 0.12 : 0.45 * g.rpm // vrtule fouká na ocas i ve visu
-  const up = -input.pitch, nLim = up >= 0 ? Math.min(s.nMax, nAvail) : Math.min(-s.nMin, nAvail)
-  const rate = Math.min(s.pitchRate, Math.max(wash, nLim * G / V))
+  // vrtule fouká na ocas i ve visu; ve svíčce poslouchá víc, jinak letadlo bez rychlosti působí zaseknutě
+  const bank = Math.atan2(-R.y, U.y), steep = F.y * F.y, wash = jet ? 0.12 + 0.28 * steep : 0.45 * g.rpm + 0.75 * steep * Math.max(g.rpm, 0.4)
+  const up = -input.pitch, nLim = up >= 0 ? s.nMax : -s.nMin // víc přetížení drak nesnese, ani když vrtule fouká
+  const rate = Math.min(s.pitchRate, nLim * G / V, Math.max(wash, Math.min(nLim, nAvail) * G / V))
   let roll = input.roll * s.rollRate * Math.min(1, Math.max(jet ? 0.15 : 0.4 * g.rpm, V / (s.vStall * 1.8)))
   if (input.hold && Math.abs(bank) < 2) { const k = clamp((Math.abs(input.roll) - 0.8) * 5, 0, 1); roll = roll * k + clamp((input.roll * 1.6 - bank) * 3, -s.rollRate * 0.5, s.rollRate * 0.5) * (1 - k) } // nadoraz = výkrut
   else if (Math.abs(input.roll) < 0.02 && Math.abs(bank) < 0.35 && Math.abs(F.y) < 0.7) roll = -bank * 1.2 // skoro rovně → srovnat křídla
@@ -133,5 +134,7 @@ export function fly(g, dt, input, lift, wind) {
   if (Math.hypot(F.x, F.z) > 0.03) g.heading = Math.atan2(F.x, -F.z)
   g.theta = -Math.asin(clamp(F.y, -1, 1)); g.bank = Math.atan2(-R.y, U.y)
   // přetažení: pomalu, a křídlo by mělo nést víc, než dokáže
+  // dochází rychlost: s nosem nahoru varovat dřív, než přestanou zabírat kormidla (střemhlav se vrátí sama)
+  g.slow = F.y > -0.7 && g.v < s.vStall * (1.1 + 0.35 * clamp(F.y * 1.5, 0, 1))
   g.stalled = g.v < s.vStall * 1.3 && Math.abs(F.y) < 0.9 && want > nAvail * G ? 0.4 : Math.max(0, g.stalled - dt)
 }

@@ -965,11 +965,12 @@ class Game {
         }
       } else this._gpwsT = 9
 
-      if (this.glider.stalled > 0 && !this._stallBuzz) {
+      const slowMotor = motor && this.glider.slow
+      if ((this.glider.stalled > 0 || slowMotor) && !this._stallBuzz) {
         this._stallBuzz = true
         this.vario.noise({ dur: 0.45, cutoff: 1100, to: 400, vol: 0.16 }) // třepetání
         if (navigator.vibrate) navigator.vibrate([40, 60, 40])
-      } else if (this.glider.stalled <= 0) this._stallBuzz = false
+      } else if (this.glider.stalled <= 0 && !slowMotor) this._stallBuzz = false
 
       this.runMs += dt * 1000
       // jak hra na tomhle zařízení běží: jednou, po půl minutě letu
@@ -990,7 +991,7 @@ class Game {
         aglM: this.glider.pos.y - this.terrain.surfaceAt(this.glider.pos.x, this.glider.pos.z),
         vario: this.glider.vario + 0, // m/s
         stalled: this.glider.stalled > 0,
-        slow: !this.launch && this.glider.v < sp.vStall + 2.5 && Math.abs(this.glider.theta) < 0.8, // rozjezd na laně ani svíčka není přetažení
+        slow: motor ? slowMotor : !this.launch && this.glider.v < sp.vStall + 2.5 && Math.abs(this.glider.theta) < 0.8, // rozjezd na laně není přetažení
         motor: motor && { jet: motor === 'jet', thr: this.glider.thr, burner: this.glider.burner, mach: this.glider.mach, load: this.glider.load },
         headingDeg: this.glider.heading * 180 / Math.PI,
         windDirDeg: this.weather.windDirDeg,
