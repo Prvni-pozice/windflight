@@ -11,6 +11,7 @@ import { DitheringEffect, LensFlareEffect } from '@takram/three-geospatial-effec
 import { U } from './shading.js'
 import { WeatherMap, SIZE } from './weathermap.js'
 import { Chain, FxPass } from './fx.js'
+import { AirLut } from './airlut.js'
 import { inflate, un8, un16 } from './codec.js'
 
 const RAD = Math.PI / 180, MAX_COLS = 3
@@ -199,7 +200,7 @@ export class Sky {
 
   /** @param files výsledek skyFiles() */
   build({ atm, weather, ...tex }) {
-    Object.assign(this.skyMat, atm)
+    Object.assign(this.skyMat, atm, { higherOrderScatteringTexture: null }) // je jen pro paprsky světla, ty odrazy z oblohy nemají
     this.light.transmittanceTexture = atm.transmittanceTexture
     this.map = new WeatherMap(this.renderer, this.frame, weather)
     this._compose(atm, tex)
@@ -210,6 +211,7 @@ export class Sky {
     const chain = this.composer = new Chain(renderer, opt.msaa), { inputBuffer: raw, hdr, ldr } = chain
     chain.add(new RenderPass(scene, camera), raw, raw)
 
+    this.higher = atm.higherOrderScatteringTexture
     const clouds = this.clouds = new CloudsEffect(camera)
     Object.assign(clouds, atm)
     clouds.worldToECEFMatrix.copy(this.toECEF)
@@ -238,6 +240,7 @@ export class Sky {
     const air = this.air = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: false, ...atm })
     air.worldToECEFMatrix.copy(this.toECEF)
     air.stbnTexture = t.stbn
+    this.lut = new AirLut(air)
     // mraky už jsou v atmosféře započtené, jen se přikryjí přes obraz
     const link = () => { air.overlay = clouds.atmosphereOverlay; air.shadowLength = clouds.atmosphereShadowLength }
     clouds.events.addEventListener('change', link); link()
@@ -266,6 +269,10 @@ export class Sky {
     c.temporalUpscale = true
     c.clouds.maxRayDistance = o.cloudFar
     c.clouds.maxShadowLengthRayDistance = 6e4
+    // rozptyl vyšších řádů se čte zvlášť jen kvůli paprskům mezi mraky; bez nich se ve vzorci
+    // přesně vyruší a stál by třetinu čtení tabulek
+    c.higherOrderScatteringTexture = this.air.higherOrderScatteringTexture = c.lightShafts ? this.higher : null
+    this.lut.set(!c.lightShafts)
     this.composer.multisampling = o.msaa
     this.toneFlare.enabled = o.flare; this.tonePlain.enabled = !o.flare
     if (this.light.shadow.mapSize.x !== o.shadow) { this.light.shadow.mapSize.setScalar(o.shadow); this.light.shadow.map?.dispose(); this.light.shadow.map = null }
