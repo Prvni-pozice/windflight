@@ -203,31 +203,23 @@ export class LiftField {
   }
 
   // ── vizualizace: částicové sloupce + kumulus + ptáci ──
+  // Všechno se hýbe samo ve vertex shaderu podle času: za letu se nic
+  // nepřepočítává ani neposílá do grafiky a každý druh je jedno volání.
   _buildThermalViz(rng) {
     const P_PER = (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) ? 14 : 26
-    const n = this.thermals.length * P_PER
-    this._pPer = P_PER
-    this.partBase = new Float32Array(n * 4) // x,z,phase,radiusFrac
-    const positions = new Float32Array(n * 3)
+    const n = this.thermals.length * P_PER, wl = Math.max(1, this.cond.windVec.length())
+    this.anim = { uT: { value: 0 }, uWind: { value: new THREE.Vector2(this.cond.windVec.x / wl, this.cond.windVec.z / wl) } }
+    const base = new Float32Array(n * 4), col = new Float32Array(n * 4) // x, zem, z, výška komína | poloměr, rychlost, fáze, podíl poloměru
     let pi = 0
-    for (let ti = 0; ti < this.thermals.length; ti++) {
-      const th = this.thermals[ti]
-      for (let k = 0; k < P_PER; k++) {
-        this.partBase[pi * 4] = th.x
-        this.partBase[pi * 4 + 1] = th.z
-        this.partBase[pi * 4 + 2] = rng() * Math.PI * 2
-        this.partBase[pi * 4 + 3] = 0.25 + rng() * 0.75
-        positions[pi * 3 + 1] = th.ground
-        pi++
+    for (const th of this.thermals) {
+      for (let k = 0; k < P_PER; k++, pi++) {
+        base.set([th.x, th.ground, th.z, th.top - th.ground], pi * 4)
+        col.set([th.r, th.strength * 0.55, rng() * Math.PI * 2, 0.25 + rng() * 0.75], pi * 4) // 0,55 = vizuální rychlost stoupání částic
       }
     }
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-    this.particles = new THREE.Points(geo, new THREE.PointsMaterial({
-      color: 0xffffff, size: 15, transparent: true, opacity: 0.42,
-      map: this._softSprite('255,242,200'), sizeAttenuation: true, depthWrite: false,
-    }))
-    this.group.add(this.particles)
+    this.particles = this._points(base, col, { size: 15, opacity: 0.42, map: this._softSprite('255,242,200') }, 'liftcol', /* glsl */`
+      float cyc = mod(uT * aB.y + aB.z * 40.0, aA.w), ang = aB.z + uT * (0.55 + aB.w * 0.3);
+      vec3 transformed = aA.xyz + vec3(uWind.x * cyc * 0.11 + cos(ang) * aB.x * aB.w * 0.8, cyc, uWind.y * cyc * 0.11 + sin(ang) * aB.x * aB.w * 0.8);`)
 
     // svahové proudění: proudící částice na návětrných svazích (vidět, kde zvedá)
     this._buildRidgeViz(rng)
@@ -237,33 +229,62 @@ export class LiftField {
     this.clouds = this.thermals.map(th => ({ x: th.x, z: th.z, r: 800 + rng() * 420 + th.r * 0.9, k: 1, seed: rng(), cycle: rng() }))
 
     // ptáci: jednoduché "V" kroužící v termice = jistota stoupání
-    this.birds = []
-    const birdGeo = new THREE.BufferGeometry()
-    birdGeo.setAttribute('position', new THREE.Float32BufferAttribute([
-      -5, 0, 0, 0, 1, 1.5, 0, 0, 0, 5, 0, 0, 0, 1, 1.5,
-    ], 3))
-    birdGeo.setIndex([0, 1, 2, 2, 1, 3, 1, 4, 3])
-    const birdMat = new THREE.MeshBasicMaterial({ color: 0x222222, side: THREE.DoubleSide, transparent: true })
+    const birds = [], how = []
     for (const th of this.thermals) {
       if (!th.birds) continue
-      const flock = []
       const count = 2 + (rng() * 2 | 0)
       for (let b = 0; b < count; b++) {
-        const m = new THREE.Mesh(birdGeo, birdMat)
-        flock.push({ m, off: rng() * Math.PI * 2, alt: 0.35 + rng() * 0.4, r: 60 + rng() * 60 })
-        this.group.add(m)
+        const off = rng() * Math.PI * 2, alt = 0.35 + rng() * 0.4, r = 60 + rng() * 60
+        birds.push(th.x, th.ground, th.z, th.top - th.ground); how.push(off, alt, r)
       }
-      this.birds.push({ th, flock })
     }
+    if (!birds.length) return
+    const geo = new THREE.InstancedBufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([-5, 0, 0, 0, 1, 1.5, 0, 0, 0, 5, 0, 0, 0, 1, 1.5], 3))
+    geo.setIndex([0, 1, 2, 2, 1, 3, 1, 4, 3])
+    geo.setAttribute('aA', new THREE.InstancedBufferAttribute(new Float32Array(birds), 4))
+    geo.setAttribute('aB', new THREE.InstancedBufferAttribute(new Float32Array(how), 3))
+    const m = this.birds = new THREE.Mesh(geo, this._moving(new THREE.MeshBasicMaterial({ color: 0x222222, side: THREE.DoubleSide, transparent: true, forceSinglePass: true }), 'attribute vec4 aA; attribute vec3 aB;', 'liftbird', /* glsl */`
+      float ang = uT * 0.5 + aB.x, up = aA.w * aB.y + sin(uT * 0.4 + aB.x) * 30.0;
+      vec3 q = position; q.y *= 0.6 + abs(sin(uT * 6.0 + aB.x * 3.0)) * 0.9; // mávání
+      q.xy = vec2(q.x * 0.9553 - q.y * 0.2955, q.x * 0.2955 + q.y * 0.9553); // náklon do zatáčky (0,3 rad)
+      float a = -ang - 1.5708, ca = cos(a), sa = sin(a);
+      q = vec3(ca * q.x + sa * q.z, q.y, ca * q.z - sa * q.x);
+      vec3 transformed = aA.xyz + q + vec3(uWind.x * up * 0.11 + cos(ang) * aB.z, up, uWind.y * up * 0.11 + sin(ang) * aB.z);`))
+    m.frustumCulled = false
+    this.group.add(m)
+  }
+
+  /** Materiál, jehož vrcholy (`begin`) se počítají z času a větru. */
+  _moving(mat, head, key, begin) {
+    mat.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, this.anim)
+      sh.vertexShader = `${head} uniform float uT; uniform vec2 uWind;\n` + sh.vertexShader.replace('#include <begin_vertex>', begin)
+    }
+    mat.customProgramCacheKey = () => key
+    return mat
+  }
+
+  _points(a, b, look, key, begin, extra) {
+    const geo = new THREE.BufferGeometry(), size = b.length / (a.length / 4)
+    // position je povinný atribut; skutečnou polohu počítá shader
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(a.length / 4 * 3), 3))
+    geo.setAttribute('aA', new THREE.BufferAttribute(a, 4)); geo.setAttribute('aB', new THREE.BufferAttribute(b, size))
+    for (const k in extra) geo.setAttribute(k, new THREE.BufferAttribute(extra[k], 4))
+    const p = new THREE.Points(geo, this._moving(new THREE.PointsMaterial({ color: 0xffffff, transparent: true, sizeAttenuation: true, depthWrite: false, ...look }),
+      `attribute vec4 aA; attribute vec${size} aB; ${Object.keys(extra || {}).map(k => `attribute vec4 ${k};`).join(' ')}`, key, begin))
+    p.frustumCulled = false // jsou po celé mapě
+    this.group.add(p)
+    return p
   }
 
   _buildRidgeViz(rng) {
-    this.ridgeSites = []
-    const wind = this.cond.windVec
-    if (wind.length() < 2) { this.ridge = null; return }
+    this.ridge = null
+    const sites = [], wind = this.cond.windVec
+    if (wind.length() < 2) return
     const t = this.terrain
-    for (let gz = 1200; gz < t.sizeZ - 1200 && this.ridgeSites.length < 240; gz += 620) {
-      for (let gx = 1200; gx < t.sizeX - 1200 && this.ridgeSites.length < 240; gx += 620) {
+    for (let gz = 1200; gz < t.sizeZ - 1200 && sites.length < 240; gz += 620) {
+      for (let gx = 1200; gx < t.sizeX - 1200 && sites.length < 240; gx += 620) {
         const n = t.normalAt(gx, gz)
         const upslope = -(wind.x * n.x + wind.z * n.z)
         if (upslope < 1.4) continue
@@ -271,51 +292,29 @@ export class LiftField {
         if (h < this.rp.hMin || h > this.rp.hMax) continue
         // směr po svahu nahoru (proti gradientu)
         const len = Math.hypot(n.x, n.z) || 1
-        this.ridgeSites.push({
+        sites.push({
           x: gx + (rng() - 0.5) * 300, z: gz + (rng() - 0.5) * 300,
           dx: -n.x / len, dz: -n.z / len, s: Math.min(3, upslope),
         })
       }
     }
-    const P = 3
-    const count = this.ridgeSites.length * P
-    if (!count) { this.ridge = null; return }
-    this._ridgeP = P
-    const pos = new Float32Array(count * 3)
-    this.ridgePhase = new Float32Array(count)
-    for (let i = 0; i < count; i++) this.ridgePhase[i] = rng()
-    const geo2 = new THREE.BufferGeometry()
-    geo2.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    this.ridge = new THREE.Points(geo2, new THREE.PointsMaterial({
-      color: 0xffffff, size: 12, transparent: true, opacity: 0.26,
-      map: this._softSprite('214,232,248'), sizeAttenuation: true, depthWrite: false,
-    }))
-    this.group.add(this.ridge)
+    const P = 3, count = sites.length * P, LEN = 620 // částic na místo, délka dráhy
+    if (!count) return
+    // kloužou po svahu vzhůru a rozpouštějí se; výšky dráhy jsou spočtené předem v osmi bodech
+    const a = new Float32Array(count * 4), b = new Float32Array(count * 2), h0 = new Float32Array(count * 4), h1 = new Float32Array(count * 4)
+    sites.forEach((s, i) => {
+      const h = Array.from({ length: 8 }, (_, k) => t.heightAt(s.x + s.dx * LEN * k / 7, s.z + s.dz * LEN * k / 7))
+      for (let k = i * P; k < i * P + P; k++) { a.set([s.x, s.z, s.dx, s.dz], k * 4); b.set([s.s * 0.12, rng()], k * 2); h0.set(h.slice(0, 4), k * 4); h1.set(h.slice(4), k * 4) }
+    })
+    this.ridge = this._points(a, b, { size: 12, opacity: 0.26, map: this._softSprite('214,232,248') }, 'liftridge', /* glsl */`
+      float f = fract(uT * aB.x + aB.y), u = f * 7.0; int i = int(min(u, 6.0));
+      float h[8] = float[8](aH0.x, aH0.y, aH0.z, aH0.w, aH1.x, aH1.y, aH1.z, aH1.w);
+      vec3 transformed = vec3(aA.x + aA.z * f * ${LEN}.0, mix(h[i], h[i + 1], u - float(i)) + 26.0 + f * 90.0, aA.y + aA.w * f * ${LEN}.0);`, { aH0: h0, aH1: h1 })
   }
 
   update(dt) {
-    this.time += dt
-    const pos = this.particles.geometry.attributes.position
-    const wind = this.cond.windVec
-    const wl = Math.max(1, wind.length())
-    let pi = 0
-    for (const th of this.thermals) {
-      const span = th.top - th.ground
-      const rate = th.strength * 0.55 // vizuální rychlost stoupání částic
-      for (let k = 0; k < this._pPer; k++, pi++) {
-        const phase = this.partBase[pi * 4 + 2]
-        const rf = this.partBase[pi * 4 + 3]
-        const cyc = ((this.time * rate + phase * 40) % span)
-        const y = th.ground + cyc
-        const drift = cyc * 0.11
-        const ang = phase + this.time * (0.55 + rf * 0.3)
-        pos.array[pi * 3] = th.x + wind.x * drift / wl + Math.cos(ang) * th.r * rf * 0.8
-        pos.array[pi * 3 + 1] = y
-        pos.array[pi * 3 + 2] = th.z + wind.z * drift / wl + Math.sin(ang) * th.r * rf * 0.8
-      }
-    }
-    pos.needsUpdate = true
-
+    this.time += dt; this.anim.uT.value = this.time
+    const wind = this.cond.windVec, wl = Math.max(1, wind.length())
     // kumuly: pomalý drift po větru, zrod → rozpad (cyklus ~3 min)
     for (let ci = 0; ci < this.clouds.length; ci++) {
       const cl = this.clouds[ci], th = this.thermals[ci]
@@ -325,39 +324,6 @@ export class LiftField {
       cl.z = th.z + wind.z * drift / wl + wind.z * cyc * 140
       const op = Math.sin(Math.PI * Math.min(1, cyc * 1.25)) // rychlý zrod, pomalý rozpad
       cl.k = 0.45 + 0.55 * op
-    }
-
-    // svahové částice: kloužou po svahu vzhůru a rozpouštějí se
-    if (this.ridge) {
-      const rp = this.ridge.geometry.attributes.position
-      for (let i = 0; i < this.ridgePhase.length; i++) {
-        const site = this.ridgeSites[(i / this._ridgeP) | 0]
-        const f = (this.time * 0.12 * site.s + this.ridgePhase[i]) % 1
-        const dist = f * 620
-        const x = site.x + site.dx * dist
-        const z = site.z + site.dz * dist
-        rp.array[i * 3] = x
-        rp.array[i * 3 + 1] = this.terrain.heightAt(x, z) + 26 + f * 90
-        rp.array[i * 3 + 2] = z
-      }
-      rp.needsUpdate = true
-    }
-
-    for (const grp of this.birds) {
-      const th = grp.th
-      for (const b of grp.flock) {
-        const ang = this.time * 0.5 + b.off
-        const y = th.ground + (th.top - th.ground) * b.alt + Math.sin(this.time * 0.4 + b.off) * 30
-        const drift = (y - th.ground) * 0.11
-        b.m.position.set(
-          th.x + wind.x * drift / wl + Math.cos(ang) * b.r,
-          y,
-          th.z + wind.z * drift / wl + Math.sin(ang) * b.r,
-        )
-        b.m.rotation.y = -ang - Math.PI / 2
-        b.m.rotation.z = 0.3
-        b.m.scale.y = 0.6 + Math.abs(Math.sin(this.time * 6 + b.off * 3)) * 0.9 // mávání
-      }
     }
   }
 }

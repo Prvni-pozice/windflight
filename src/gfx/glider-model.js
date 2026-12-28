@@ -125,18 +125,28 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
   root.add(inner)
   inner.position.y = -0.52 // kolo na zemi, když je kluzák „na zemi“ (pos.y = terén + 1,2)
   const mat = (M, p, key) => {
-    if (ghost) return new THREE.MeshBasicMaterial({ color: p.color ?? bc, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide })
+    if (ghost) return new THREE.MeshBasicMaterial({ color: p.color ?? bc, transparent: true, opacity: 0.4, depthWrite: false, vertexColors: !!p.vertexColors, side: THREE.DoubleSide, forceSinglePass: true })
     return lit(new M(p), { land: 'uPlaneSun', head: 'uniform float uPlaneSun;', uniforms: { uPlaneSun: root.userData.sun }, key: 'glider' + key })
   }
   root.userData.sun = { value: 1 }
   const paint = p => mat(THREE.MeshPhysicalMaterial, { clearcoat: 1, clearcoatRoughness: 0.06, roughness: S.metal ? 0.36 : 0.42, metalness: S.metal ? 0.35 : 0, side: THREE.DoubleSide, ...p }, 'paint')
-  const flat = (color, roughness = 0.8, metalness = 0) => mat(THREE.MeshStandardMaterial, { color, roughness, metalness, side: THREE.DoubleSide }, 'flat')
-  const add = (geo, m, parent = inner, shadow = true) => { const o = new THREE.Mesh(geo, m); o.castShadow = o.receiveShadow = shadow && !ghost; parent.add(o); return o }
+  // Jednobarevné díly mají barvu ve vrcholech a slijí se do několika těles (viz
+  // konec funkce): model je pak 13 volání místo 30, a totéž znovu do mapy stínů.
+  const plainM = paint({ color: 0xffffff, vertexColors: true }), flatM = mat(THREE.MeshStandardMaterial, { color: 0xffffff, roughness: 0.85, vertexColors: true, side: THREE.DoubleSide }, 'flat')
+  const flat = color => ({ m: flatM, color: new THREE.Color(color) }), solid = color => ({ m: plainM, color: new THREE.Color(color) }), lots = new Map()
+  const add = (geo, m, parent = inner, shadow = true) => {
+    if (m.isMaterial) { const o = new THREE.Mesh(geo, m); o.castShadow = o.receiveShadow = shadow && !ghost; parent.add(o); return o }
+    const key = parent.uuid + m.m.uuid + shadow, g = geo.index ? geo.toNonIndexed() : geo, n = g.attributes.position.count, c = new Float32Array(n * 3)
+    for (let i = 0; i < n; i++) m.color.toArray(c, i * 3)
+    g.setAttribute('color', new THREE.BufferAttribute(c, 3))
+    if (!lots.has(key)) lots.set(key, { m: m.m, parent, shadow, geos: [] })
+    lots.get(key).geos.push(g)
+  }
   const pivot = (x, y, z, parent = inner) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g }
 
   const B = body(S.two), Z0 = B[0][0], Z1 = B.at(-1)[0], ZL = Z1 - Z0
   const skinM = paint(ghost ? { color: bc } : { map: bodyPaint(S, Z0, ZL, css(bc), css(accent)) }), wingM = paint(ghost ? { color: bc } : { map: wingPaint(S, css(bc), css(accent)) })
-  const plain = paint({ color: bc }), acc = paint({ color: accent }), dark = flat(0x1a1c20), grey = flat(0x5c6169), metal = flat(0xb8bcc2, 0.3, 0.9)
+  const plain = solid(bc), acc = solid(accent), dark = flat(0x1a1c20), grey = flat(0x5c6169), metal = solid(0xaab0b8)
   const cab = S.two ? [-3.3, -0.35] : [-2.95, -1.0] // kabina od–do
 
   // ── trup po půlkách, s otvorem kabiny ──
@@ -149,8 +159,7 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
     for (let k = 0; k < i.length; k += 3) { let y = 9, z = 0; for (let q = 0; q < 3; q++) { y = Math.min(y, p[i[k + q] * 3 + 1]); z += p[i[k + q] * 3 + 2] / 3 } if (y > rim(z) - 0.03) continue; o.push(i[k], i[k + 1], i[k + 2]) }
     g.setIndex(o); return g
   }
-  add(smoothN(cut(skin(loops.map(l => l.slice(0, half)), { closed: false, caps: false, uv: uv(false) }))), skinM)
-  add(smoothN(cut(skin(loops.map(l => l.slice(half - 1)), { closed: false, caps: false, uv: uv(true) }))), skinM)
+  add(mergeGeometries([loops.map(l => l.slice(0, half)), loops.map(l => l.slice(half - 1))].map((l, i) => smoothN(cut(skin(l, { closed: false, caps: false, uv: uv(!!i) }))))), skinM)
 
   // ── kabina ──
   const gl = [], nG = 26
@@ -158,7 +167,7 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
     const t = i / nG, z = cab[0] + (cab[1] - cab[0]) * t, k = curveAt(B, z), base = k[2] * 0.55 - 0.02, up = k[2] - base + (S.two ? 0.3 : 0.26) * Math.sin(Math.min(1, t * 1.18) * Math.PI * 0.86) ** 0.75
     gl.push(Array.from({ length: 21 }, (_, q) => { const a = q / 20 * Math.PI, c = Math.cos(a), s = Math.sin(a), wy = (base / (k[2] || 1)), w = k[1] * Math.sqrt(Math.max(0.05, 1 - wy * wy * 0.8)); return V(Math.sign(c) * Math.abs(c) ** 0.8 * w * 1.02, base + s ** 0.85 * Math.max(0.02, up), z) }))
   }
-  const glass = mat(THREE.MeshPhysicalMaterial, { color: 0xbcd0de, transparent: true, opacity: 0.24, roughness: 0.03, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide, depthWrite: false }, 'glass')
+  const glass = mat(THREE.MeshPhysicalMaterial, { color: 0xbcd0de, transparent: true, opacity: 0.24, roughness: 0.03, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.02, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false }, 'glass')
   const canopy = add(smoothN(skin(gl, { closed: false, caps: false })), glass, inner, false)
   const tube = (pts, r = 0.011) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 36, r, 6)
   const every = q => gl.filter((_, i) => i % 3 === 0 || i === nG).map(l => l[q])
@@ -170,10 +179,10 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
     for (const z of S.two ? [-1.75, -0.62] : [-1.32]) {
       const b = new THREE.BoxGeometry(0.4, 0.62, 0.07); b.rotateX(-0.42); b.translate(0, -0.02, z + 0.12); add(b, dark)
       const suit = z < -1 || !S.two ? 0x39485c : 0x6b3a2e
-      const torso = new THREE.CapsuleGeometry(0.15, 0.28, 6, 14); torso.scale(1.1, 1, 0.8); torso.rotateX(-0.4); torso.translate(0, 0.0, z - 0.02); add(torso, flat(suit, 0.95), ext)
-      const legs = new THREE.CapsuleGeometry(0.075, 0.62, 4, 10); legs.rotateX(1.35); for (const s of [-1, 1]) add(legs.clone().translate(s * 0.1, -0.16, z - 0.5), flat(0x2f3a4a, 0.95), ext)
-      const head = new THREE.SphereGeometry(0.105, 20, 16); head.scale(0.92, 1.08, 1); head.translate(0, 0.33, z - 0.02); add(head, flat(0xd9a98a, 0.7), ext)
-      const hat = new THREE.SphereGeometry(0.112, 20, 10, 0, 6.2832, 0, 1.5); hat.translate(0, 0.36, z - 0.02); add(hat, flat(0xf0ece0, 0.9), ext); const brim = new THREE.CylinderGeometry(0.17, 0.17, 0.012, 24); brim.translate(0, 0.372, z - 0.03); add(brim, flat(0xf0ece0, 0.9), ext)
+      const torso = new THREE.CapsuleGeometry(0.15, 0.28, 6, 14); torso.scale(1.1, 1, 0.8); torso.rotateX(-0.4); torso.translate(0, 0.0, z - 0.02); add(torso, flat(suit), ext)
+      const legs = new THREE.CapsuleGeometry(0.075, 0.62, 4, 10); legs.rotateX(1.35); for (const s of [-1, 1]) add(legs.clone().translate(s * 0.1, -0.16, z - 0.5), flat(0x2f3a4a), ext)
+      const head = new THREE.SphereGeometry(0.105, 20, 16); head.scale(0.92, 1.08, 1); head.translate(0, 0.33, z - 0.02); add(head, flat(0xd9a98a), ext)
+      const hat = new THREE.SphereGeometry(0.112, 20, 10, 0, 6.2832, 0, 1.5); hat.translate(0, 0.36, z - 0.02); add(hat, flat(0xf0ece0), ext); const brim = new THREE.CylinderGeometry(0.17, 0.17, 0.012, 24); brim.translate(0, 0.372, z - 0.03); add(brim, flat(0xf0ece0), ext)
     }
     // přístrojová deska a páka
     const pz = S.two ? -2.62 : -2.12, co = [], K = curveAt(B, pz), PW = K[1] * 0.93, PY = K[2] * 0.55, PT = 0.1
@@ -187,7 +196,7 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
       const g = new THREE.ShapeGeometry(h, 10); g.translate(0, 0, pz); add(g, dark, inner, false)
     }
     root.userData.panel = makePanel(inner, pz + 0.006, PW * 1.72)
-    const st = root.userData.stick = pivot(0, -0.34, pz + 0.42); { const g = new THREE.CylinderGeometry(0.011, 0.014, 0.26, 8); g.translate(0, 0.13, 0); add(g, metal, st); const k = new THREE.CapsuleGeometry(0.02, 0.06, 4, 10); k.translate(0, 0.28, 0); add(k, dark, st) }
+    const st = root.userData.stick = pivot(0, -0.34, pz + 0.42); { const g = new THREE.CylinderGeometry(0.011, 0.014, 0.26, 8); g.translate(0, 0.13, 0); add(g, flat(0xb8bcc2), st); const k = new THREE.CapsuleGeometry(0.02, 0.06, 4, 10); k.translate(0, 0.28, 0); add(k, dark, st) }
   }
 
   // ── křídla s křidélky ──
@@ -216,6 +225,8 @@ export function buildGliderModel({ type = 'standard', body: bc = 0xf2f4f6, accen
 
   // ── kolo a ostruha ──
   { const w = new THREE.TorusGeometry(0.115, 0.055, 12, 24); w.rotateY(Math.PI / 2); w.translate(0, -0.48, -0.75); add(w, dark); const k = new THREE.TorusGeometry(0.05, 0.03, 8, 16); k.rotateY(Math.PI / 2); k.translate(0, -0.02, Z1 - 0.18); add(k, dark) }
+
+  for (const { m, parent, shadow, geos } of lots.values()) add(mergeGeometries(geos), m, parent, shadow)
 
   root.userData.tips = [-1, 1].map(s => { const w = wingAt(S, S.half - 0.05); return V(s * S.half, w.y - 0.52 + (S.winglet ? 0.4 : 0), w.le + w.c) })
   root.userData.eye = V(0, 0.36 - 0.52, S.two ? -1.72 : -1.3)

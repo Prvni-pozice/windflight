@@ -27,6 +27,8 @@ export class Gates {
       new THREE.MeshBasicMaterial({
         color: 0x37d67a, transparent: true, opacity: 0.1,
         side: THREE.DoubleSide, depthWrite: false,
+        // jinak three.js průhledný plášť kreslí nadvakrát a pokaždé znovu hledá shader
+        forceSinglePass: true,
       }),
     )
     this.group.add(this.beam)
