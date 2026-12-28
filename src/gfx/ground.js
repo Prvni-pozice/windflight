@@ -95,7 +95,7 @@ const NORMAL = /* glsl */`
   vec2 su = (q - uMap.xy) * uMap.zw + 0.5;
   float wfIn = inMap(q) ? 1.0 : 0.0, wfDist = distance(vWorldP, uCam);
   vec4 wfS = texture2D(uSurf, su) * wfIn;
-  float wfWater = smoothstep(0.42, 0.6, wfS.b);
+  float wfWater = smoothstep(0.42, 0.6, wfS.g);
   { // most přes řeku je na snímku světlý a šedý → není to hladina
     float hi = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), lo = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
     wfWater *= 1.0 - smoothstep(0.16, 0.3, hi) * (1.0 - smoothstep(0.25, 0.5, (hi - lo) / hi));

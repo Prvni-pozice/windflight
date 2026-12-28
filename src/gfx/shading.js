@@ -97,7 +97,7 @@ export function lit(mat, o = {}) {
 
 /** Čtení výšek terénu v shaderu — stejný výpočet jako land.js. Potřebuje uMap. */
 export const GLSL_HEIGHT = /* glsl */`
-uniform highp sampler2D uCoreH, uFarH, uFineH; uniform sampler2D uSurf; uniform highp vec4 uFineR;
+uniform highp sampler2D uCoreH, uFarH, uFineH; uniform highp vec4 uFineR; uniform sampler2D uSurf; // uSurf: výška porostu / 51 m, voda
 float spl(highp sampler2D t, highp vec2 u, float n) {
   u = clamp(u, vec2(1.0), vec2(n - 2.001));
   highp vec2 c = floor(u + 0.5), f = u - c; ivec2 i = ivec2(c);
@@ -137,5 +137,4 @@ vec2 landG(highp vec2 p, vec2 dx, vec2 dy) {
   if (w < 1.0 && c < 1.0) g += (1.0 - w) * (1.0 - c) * textureGrad(uFarG, q / ${FAR.toFixed(1)} + 0.5, dx / ${FAR.toFixed(1)}, dy / ${FAR.toFixed(1)}).rg;
   return g;
 }
-bool inMap(vec2 p) { vec2 m = abs(p - uMap.xy) * uMap.zw; return max(m.x, m.y) < 0.4995; }
-vec4 surfAt(vec2 p) { return inMap(p) ? texture2D(uSurf, (p - uMap.xy) * uMap.zw + 0.5) : vec4(0.0); }`
+bool inMap(vec2 p) { vec2 m = abs(p - uMap.xy) * uMap.zw; return max(m.x, m.y) < 0.4995; }`
