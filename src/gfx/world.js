@@ -135,10 +135,70 @@ export class World {
     this.renderer.info.reset(); this.sky.render(dt, focus)
   }
 
+  /**
+   * Přeložit shadery předem a souběžně. První snímek by je jinak překládal jeden po druhém
+   * a stránka u toho pár vteřin stála. Které to budou, ukáže snímek nanečisto: projde
+   * celým zpracováním obrazu, jen místo kreslení si zapíše, čím by se kreslilo.
+   * @param frame() jeden snímek hry
+   * @returns materiály, které se použijí
+   */
+  compile(frame) {
+    const r = this.renderer, sky = this.sky, draw = r.renderBufferDirect, env = sky.envDir.clone(), list = new Map()
+    const add = (mat, obj, cam, scene, rt) => list.set(mat.id + (obj.isInstancedMesh ? 'i' : ''), [mat, obj, cam, scene || this.scene, rt]) // bez scény se kreslí stíny
+    sky.render = (...a) => {
+      r.renderBufferDirect = (cam, scene, geo, mat, obj) => { if (!Array.isArray(obj.material)) add(mat, obj, cam, scene, r.getRenderTarget()) }
+      try { Object.getPrototypeOf(sky).render.apply(sky, a) } finally { r.renderBufferDirect = draw }
+    }
+    try { frame() } finally { delete sky.render; if (!env.equals(sky.envDir)) sky.envDir.set(0, 0, 0) } // světlo oblohy se nenakreslilo
+    // domy a vzdálené stromy teprve dorazí
+    const sample = new THREE.BufferGeometry(), main = [...list.values()].find(e => e[3] === this.scene && !e[0].isMeshDepthMaterial)
+    for (const a of ['position', 'normal', 'color']) sample.setAttribute(a, new THREE.BufferAttribute(new Float32Array(9), 3))
+    for (const m of [this.houses.mat, this.trees.farMat]) if (m && main) add(m, new THREE.Mesh(sample, m), ...main.slice(2))
+    const old = r.getRenderTarget()
+    for (const [mat, obj, cam, scene, rt] of list.values()) {
+      // three.js pozná hotový shader i podle pořadí přepínačů, a to se zapínáním mění → vždy podle abecedy
+      if (mat.defines && !mat.userData.sorted) { mat.defines = new Proxy(mat.defines, { ownKeys: d => Reflect.ownKeys(d).sort() }); mat.userData.sorted = true }
+      const m = obj.material; obj.material = mat // rozostření mění materiál téhož obdélníku za běhu
+      r.setRenderTarget(rt); r.compile(obj, cam, scene); obj.material = m
+    }
+    r.setRenderTarget(old)
+    return new Set([...list.values()].map(e => e[0]))
+  }
+
+  /** Počkat, až grafika doloží; stránka zatím žije. */
+  async _compiled() {
+    const all = this.renderer.info.programs
+    for (let i = 0; i < 600 && !all.every(p => p.isReady()); i++) await new Promise(ok => setTimeout(ok, 16))
+    // na seznam proměnných se čeká, než grafika dožene všechno zadané → zeptat se, dokud nekreslí
+    let t = performance.now()
+    for (const p of [...all]) { p.getUniforms(); if (performance.now() - t > 8) { await new Promise(ok => setTimeout(ok)); t = performance.now() } }
+  }
+
+  /** První obraz: shadery a po jedné i velké textury, ať není všechno v jednom snímku. */
+  async start(frame) {
+    const r = this.renderer, sky = this.sky, tex = new Set()
+    r.initTexture(this.land.basePhoto) // největší; za překladem by čekala ve frontě
+    // napodruhé, protože mraky se do vzduchu a stínů zapojí až po prvním snímku
+    const mats = this.compile(() => { frame(); sky.render(0, sky.light.target.position) })
+    for (const m of mats) for (const u of Object.values(m.uniforms || {})) if (u?.value?.isTexture && u.value.version && !u.value.isRenderTargetTexture) tex.add(u.value)
+    for (const t of tex) { r.initTexture(t); await new Promise(ok => setTimeout(ok)) }
+    await this._compiled()
+  }
+
+  /** Shadery jiného stupně kvality předem, ať přepnutí za letu neškubne. Hotové si three.js pamatuje. */
+  async prepare(level) {
+    const sky = this.sky, now = sky.opt, L = LEVELS[level]
+    sky.applyQuality({ ...now, clouds: L.clouds, flare: L.flare })
+    if (sky.lastPlain) { sky.lastAA.enabled = !L.msaa; sky.lastPlain.enabled = !!L.msaa }
+    try { this.compile(() => { for (let i = 0; i < 2; i++) sky.render(0, sky.light.target.position) }) } finally { sky.applyQuality(now) }
+    do await new Promise(ok => setTimeout(ok, 50)); while (this.warming) // překládá se dál, jen neotravovat grafiku při rozjezdu
+    await this._compiled()
+  }
+
   /** Urychlit doplnění stromů, domů a snímků v okolí (běží za menu, let na to nečeká). */
   async warm(focus, ms = 4000) {
     const t = performance.now(), cam = this.camera
-    cam.updateMatrixWorld()
+    cam.updateMatrixWorld(); this.warming = true
     for (let i = 0; performance.now() - t < ms; i++) {
       this.land.update(focus.x, focus.z, LEVELS[this.level].reach)
       this.ground.update(cam, innerHeight)
@@ -146,5 +206,6 @@ export class World {
       if (i > 6 && a && b && this.ground.pending < 6) break
       await new Promise(r => setTimeout(r, 60))
     }
+    this.warming = false
   }
 }

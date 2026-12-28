@@ -188,12 +188,15 @@ class Game {
   }
 
   /** Rozběhnout hru. První snímek trvá nejdéle (překládají se shadery), pak se obraz rozsvítí. */
-  run() {
+  async run() {
+    await this.world.start(() => this.tick(0.001)).catch(e => console.warn('shadery předem:', e))
     this.tick(0.001)
     document.body.classList.add('drawn')
     let last = performance.now()
     this.renderer.setAnimationLoop(now => { const dt = (now - last) / 1000; last = now; this.tick(Math.max(0.001, dt)) })
   }
+    const i = ORDER.indexOf(this.world.level)
+    if (i && !ORDER.includes(settings.get('quality'))) this.world.prepare(ORDER[i - 1]).catch(() => {}) // kdyby se za letu muselo ubrat
 
   _setupScene() {
     const region = this.region
@@ -1212,7 +1215,7 @@ async function boot() {
   document.body.classList.add('ready')
   if (!new URLSearchParams(location.search).has('dev')) {
     await new Promise(r => requestAnimationFrame(() => setTimeout(r)))
-    game.run()
+    await game.run()
     world.warm(game._menuCam.look)
   } else document.body.classList.add('drawn')
   trackVisit(game.isTouch, region.custom ? 'obec' : baked ? 'alps' : 'cz')
