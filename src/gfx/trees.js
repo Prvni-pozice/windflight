@@ -74,7 +74,7 @@ function treeGeometry(kind, dense = 1) {
   if (!kind) { // smrk: patra větví, dole delší a svěšené
     const tiers = Math.round(17 * dense)
     for (let k = 0; k < tiers; k++) {
-      const t = k / (tiers - 1), y = 0.1 + t * 0.84, L = (1 - t) ** 0.82 * 0.185 + 0.022, n = Math.round((t > 0.8 ? 4 : 6) * dense)
+      const t = k / (tiers - 1), y = 0.1 + t * 0.84, L = (1 - t) ** 0.82 * 0.185 + 0.03, n = Math.round((t > 0.8 ? 5 : 6) * dense)
       for (let i = 0; i < n; i++) {
         const a = (i + (k % 2) * 0.5 + r() * 0.35) / n * 6.283, l = L * (0.85 + r() * 0.3), dx = Math.cos(a), dz = Math.sin(a), w = l * 0.62
         const drop = -0.16 - 0.38 * (1 - t) + (t > 0.85 ? 0.5 : 0), side = V(-dz, 0, dx), tip = V(dx * l, y + drop * l, dz * l), root = V(0, y + l * 0.12, 0)
@@ -82,7 +82,7 @@ function treeGeometry(kind, dense = 1) {
         quad([root.clone().addScaledVector(side, -w * 0.55), root.clone().addScaledVector(side, w * 0.55), tip.clone().addScaledVector(side, w), tip.clone().addScaledVector(side, -w)], [nl, nr, nr, nl], [[0, 1], [0.5, 1], [0.5, 0], [0, 0]], [0.42, 0.42, 1, 1])
       }
     }
-    for (let i = 0; i < 2; i++) { const a = i * 1.57, d = V(Math.cos(a), 0, Math.sin(a)).multiplyScalar(0.03), n = V(0, 0.8, 0.6); quad([d.clone().negate().setY(0.86), d.clone().setY(0.86), d.clone().setY(1), d.clone().negate().setY(1)], [n, n, n, n], [[0.1, 1], [0.4, 1], [0.4, 0], [0.1, 0]], [0.8, 0.8, 1, 1]) }
+    for (let i = 0; i < 2; i++) { const a = i * 1.57, d = V(Math.cos(a), 0, Math.sin(a)).multiplyScalar(0.02), n = V(-d.z * 40, 0.25, d.x * 40); quad([d.clone().negate().setY(0.8), d.clone().setY(0.8), d.clone().setY(1), d.clone().negate().setY(1)], [n, n, n, n], [[0.1, 1], [0.4, 1], [0.4, 0], [0.1, 0]], [0.55, 0.55, 0.8, 0.8]) }
   } else { // listnáč: chomáče listí na povrchu několika laloků koruny
     const lobes = [[0, 0.58, 0, 0.19]]
     for (let i = 0; i < 15; i++) { const a = i * 2.4 + r(), y = 0.32 + 0.54 * (i / 14), q = Math.sin(Math.min(1, (y - 0.16) / 0.78) * Math.PI) * 0.27; lobes.push([Math.cos(a) * q * (0.7 + r() * 0.5), y, Math.sin(a) * q * (0.7 + r() * 0.5), 0.085 + r() * 0.06]) }
