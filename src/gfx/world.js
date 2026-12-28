@@ -14,11 +14,12 @@ import { U } from './shading.js'
 import { LEVELS } from './levels.js'
 
 export class World {
-  /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null */
-  constructor(terrain, level, crew, core) {
+  /** @param crew viz crew.js; core = přesné výšky mapy, když už jsou | null; canvas = plátno ze zkoušky grafiky (probe.js) */
+  constructor(terrain, level, crew, core, canvas) {
     this.terrain = terrain; this.level = level; this.scale = 1; this.onHeight = () => {}
+    this.onLoad = () => {}; this.frames = 0 // jak dlouho trval snímek i s grafikou, viz _time
     const L = LEVELS[level]
-    const r = this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false, stencil: false })
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance', antialias: false, stencil: false })
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap
     r.info.autoReset = false
     r.domElement.id = 'view'; document.body.prepend(r.domElement)
@@ -103,7 +104,8 @@ export class World {
   }
 
   /** Hustota bodů při měřítku 1. */
-  density(level = this.level) {
+  density(level = this.level) { return World.density(level) }
+  static density(level) {
     const L = LEVELS[level]
     return Math.min(devicePixelRatio || 1, 2, Math.max(L.pr, Math.sqrt(L.mp * 1e6 / (innerWidth * innerHeight))))
   }
@@ -155,6 +157,20 @@ export class World {
     // hlídat přímo rozměr: iPhone při otočení a schování lišt hlásí resize dřív, než platí
     if (innerWidth !== this.w || innerHeight !== this.h) this.resize()
     this.renderer.info.reset(); this.sky.render(dt, focus)
+    if (++this.frames % 20 === 0 && !this.timing) this._time()
+  }
+
+  /** Změřit, kdy grafika tenhle snímek dokončí (počítá se od začátku snímku, viz main.js). Safari jinak čas grafiky neprozradí. */
+  _time() {
+    const gl = this.renderer.getContext(), s = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), t0 = this.began, { port1, port2 } = new MessageChannel()
+    gl.flush(); this.timing = true
+    port1.onmessage = () => {
+      const t = performance.now() - t0, ok = gl.getSyncParameter(s, gl.SYNC_STATUS) === gl.SIGNALED
+      if (!ok && t < 200) { port2.postMessage(0); return }
+      gl.deleteSync(s); port1.close(); this.timing = false
+      if (ok) this.onLoad(t)
+    }
+    port2.postMessage(0)
   }
 
   /**

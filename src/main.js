@@ -26,7 +26,8 @@ import { Crew } from './gfx/crew.js'
 import { askCore, askFar } from './gfx/land.js'
 import { skyFiles } from './gfx/sky.js'
 import { LEVELS, ORDER } from './gfx/levels.js'
-import { Pace } from './gfx/pace.js'
+import { Pace, startAt } from './gfx/pace.js'
+import { probe } from './gfx/probe.js'
 import { initFullscreen } from './fullscreen.js'
 import { track, trackVisit, once, fpsBucket } from './stats.js'
 import { GhostRecorder, GhostPlayer, decodeGhost, ghostStateAt } from './ghost.js'
@@ -60,8 +61,10 @@ class Game {
 
     this._setupScene()
     this.pace = new Pace()
-    this._setLevel(world.level, ORDER.includes(settings.get('quality')) ? 1 : settings.get('sharp')?.[world.level])
+    const learned = !ORDER.includes(settings.get('quality')) && autoLevel()
+    this._setLevel(world.level, learned?.level === world.level ? learned.scale : 1)
     this.world.onHeight = () => this._seatMarks()
+    this.world.onLoad = ms => this.pace.load(ms)
 
     this.controls = new FlightControls()
     this.vario = new Vario()
@@ -169,7 +172,7 @@ class Game {
     this.ui.onSens = v => this.controls.setSens(v)
     this.ui.onQuality = v => {
       settings.set('quality', v)
-      if (v === 'auto') { settings.set('autoCap', null); settings.set('sharp', null) }
+      if (v === 'auto') settings.set('auto', null) // začít zase od zkoušky grafiky
       this.ui.toast('Kvalita: ' + (LEVEL_NAME[v] || 'automaticky'))
       // přestavba obrazu chvíli trvá → nejdřív nechat zavřít výběr a ukázat hlášku
       requestAnimationFrame(() => setTimeout(() => this._setLevel(startLevel(this.isTouch, v))))
@@ -192,11 +195,11 @@ class Game {
     await this.world.start(() => this.tick(0.001)).catch(e => console.warn('shadery předem:', e))
     this.tick(0.001)
     document.body.classList.add('drawn')
+    const i = ORDER.indexOf(this.world.level)
+    if (i && !ORDER.includes(settings.get('quality'))) this.world.prepare(ORDER[i - 1]).catch(() => {}) // kdyby se za letu muselo ubrat
     let last = performance.now()
     this.renderer.setAnimationLoop(now => { const dt = (now - last) / 1000; last = now; this.tick(Math.max(0.001, dt)) })
   }
-    const i = ORDER.indexOf(this.world.level)
-    if (i && !ORDER.includes(settings.get('quality'))) this.world.prepare(ORDER[i - 1]).catch(() => {}) // kdyby se za letu muselo ubrat
 
   _setupScene() {
     const region = this.region
@@ -321,10 +324,6 @@ class Game {
     this.vario.winch(null, true)
     track('start_' + (this.runMode === 'free' ? 'free' : this.task.type))
     if (once('start')) track('first_start')
-    // telefon začíná na nízké; když ji minulý let utáhl s rezervou, zkusit střední
-    if (this.isTouch && this.world.level === 'low' && this.pace.fast > 20 && this.pace.cap === Infinity && !settings.get('autoCap') && !ORDER.includes(settings.get('quality'))) {
-      settings.set('autoUp', 'med'); this._setLevel('med', this.world.scale * this.world.density() / this.world.density('med'))
-    }
     this._spawn()
     this.gates.group.visible = this.runMode === 'race'
     this.state = 'flying'
@@ -603,23 +602,38 @@ class Game {
     this.pace.reset()
   }
 
+  /** Změna stupně za běhu: počkat s ní, až budou přeložené shadery, dosavadní obraz zatím jede dál. */
+  async _changeLevel(level, scale) {
+    this.changing = true
+    await this.world.prepare(level).catch(e => console.warn('shadery předem:', e)) // přeloží se pak až při kreslení
+    this.changing = false
+    if (ORDER.includes(settings.get('quality'))) return // hráč si mezitím vybral sám
+    this.world.scale = scale; this.world.setLevel(level)
+  }
+
   /**
-   * Plynulost (pace.js): nejdřív ubrat ostrost, pak teprve stupeň kvality;
-   * telefon s rezervou naopak zaostří. Když si hráč stupeň vybral sám, mění se
-   * jen ostrost. Co se automatika naučila, platí i příště.
+   * Plynulost (pace.js): nejdřív ubrat ostrost, pak teprve stupeň kvality; kde je
+   * rezerva, naopak přidat. Celý stupeň se přidává jen mimo let (v menu se kreslí
+   * tentýž svět). Když si hráč stupeň vybral sám, mění se jen ostrost.
+   * Co se automatika naučila, platí i příště.
    */
   _watchFps(dt) {
-    if (document.hidden || dt > 0.5) return
+    if (document.hidden || this.world.warming || this.changing) return // dokud se staví okolí, není co měřit
     const w = this.world, i = ORDER.indexOf(w.level), auto = !ORDER.includes(settings.get('quality'))
-    const act = this.pace.step(dt, w.scale, {
-      min: auto && i === 0 ? 0.6 : 0.75, lower: auto && i > 0,
-      max: this.isTouch && auto ? Math.max(1, Math.min(devicePixelRatio || 1, 2) / w.density()) : 1,
+    const top = Math.min(ORDER.indexOf(this.isTouch ? 'high' : 'ultra'), autoLevel()?.cap ?? 9)
+    const act = this.pace.step(Math.min(dt, 0.5), w.scale, {
+      d: w.density(), sharp: auto && this.isTouch ? Math.min(devicePixelRatio || 1, 2) : w.density(), min: auto && !i ? 0.6 : 0.75,
+      lower: auto && i ? w.density(ORDER[i - 1]) : 0, upper: auto && i < top && (this.state !== 'flying' || this.paused) ? w.density(ORDER[i + 1]) : 0,
     })
-    if (act === 'down') {
-      this._setLevel(ORDER[i - 1]); settings.set('autoCap', w.level); track('quality_down')
-      if (this.state === 'flying') this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${{ low: 'nízkou', med: 'střední', high: 'vysokou' }[w.level]} (změníš v ⚙)`, 4200)
-    } else if (act) { w.scale = act; w.resize() }
-    if (act && auto) settings.set('sharp', { [w.level]: w.scale })
+    if (!act) return
+    const level = ORDER[i + act.level]
+    if (act.level) this._changeLevel(level, act.scale); else { w.scale = act.scale; w.resize() }
+    if (act.level < 0) {
+      track('quality_down')
+      if (this.state === 'flying') this.ui.toast(`Kvalitu jsem kvůli plynulosti snížil na ${{ mini: 'nejnižší', low: 'nízkou', med: 'střední', high: 'vysokou' }[level]} (změníš v ⚙)`, 4200)
+    }
+    const cap = autoLevel()?.cap // ubrání stupně nepomohlo a vrací se → strop neplatí
+    if (auto) settings.set('auto', { level, scale: act.scale, cap: act.level < 0 ? i - 1 : cap < i + act.level ? undefined : cap, day: this.today })
   }
 
   _syncSettings() {
@@ -809,6 +823,7 @@ class Game {
 
   /** Jeden snímek: simulace, kamera, obraz. */
   tick(rawDt) {
+    this.world.began = performance.now()
     const dt = Math.min(rawDt, 0.05)
     const t = this._now += rawDt
     this._watchFps(rawDt)
@@ -1163,11 +1178,22 @@ async function resolveRegion(ref) {
   return place ? placeRegion(place, d.marks) : CHAMONIX
 }
 
-/** Stupeň kvality pro start: volba hráče, jinak podle zařízení a toho, co už na něm nešlo. */
+/** Co si automatika pamatuje: { level, scale, cap = výš už to nešlo }. Strop druhý den zkusí znovu, mohl být jen zahřátý telefon. */
+function autoLevel() {
+  const a = settings.get('auto')
+  return ORDER.includes(a?.level) ? { ...a, cap: a.day === todayPrague() ? a.cap : undefined } : null
+}
+
+// Cena snímku v krocích zkoušky grafiky (probe.js): [miliony za snímek, na milion bodů].
+// Odhad: poměry stupňů z měření softwarovou grafikou, výše podle zařízení v README
+// @takram/three-clouds (iPhone 13, iPad M4, M3 Max). Co nesedí, srovná pace.js ještě v menu.
+const COST = { low: [30, 180], med: [60, 300], high: [110, 550], ultra: [150, 700] }
+
+/** Stupeň kvality pro start: volba hráče, jinak co se minule osvědčilo, jinak podle rychlosti grafiky. */
 function startLevel(touch, q = new URLSearchParams(location.search).get('kvalita') || settings.get('quality')) {
   if (ORDER.includes(q)) return q
-  const base = touch ? settings.get('autoUp') || 'low' : 'high', cap = ORDER.indexOf(settings.get('autoCap'))
-  return cap >= 0 && cap < ORDER.indexOf(base) ? ORDER[cap] : base
+  const top = ORDER.indexOf(touch ? 'high' : 'ultra')
+  return autoLevel()?.level || ORDER[Math.min(top, startAt(settings.get('gpu') || 0, ORDER.map(l => World.density(l) ** 2 * innerWidth * innerHeight / 1e6), ORDER.map(l => COST[l] || [0, 0])))]
 }
 
 async function boot() {
@@ -1184,13 +1210,16 @@ async function boot() {
     console.warn('obec nenalezena:', e)
     region = CHAMONIX
   }
-  const level = startLevel(matchMedia('(pointer: coarse)').matches)
   const baked = region.source === 'baked', { lat, lon } = region.center
 
   // Všechno se stahuje najednou, nic nečeká na předchozí. Předvolby mají krajinu zapečenou
   // na našem webu, nad obcemi se skládá z veřejných služeb a přesné výšky se doplní za menu.
   const sky = skyFiles(), weatherP = loadWeather(lat, lon)
   const box = baked ? await fetch('/terrain/chamonix.json').then(r => r.json()) : { ...bboxAround(lat, lon), ...GRID }
+  // podruhé už se nezkouší; běží, zatímco se stahuje
+  let canvas
+  if (settings.get('gpu') === undefined) { const p = probe(); canvas = p.canvas; settings.set('gpu', p.speed) }
+  const level = startLevel(matchMedia('(pointer: coarse)').matches)
   const crew = new Crew({ meta: box, src: baked ? 'alps' : 'dmr5g', NS: LEVELS[level].surf, file: region.custom ? null : baked ? region.id : `cz-${region.id}` })
   const coreP = region.custom ? null : askCore(crew).catch(e => { console.warn(e.message); return null })
   const far = askFar(crew, box, LEVELS[level].far)
@@ -1206,7 +1235,7 @@ async function boot() {
   const [d, photo, core, weather] = await Promise.all(parts)
 
   const terrain = new Terrain(d.meta, d.heights, d.cover || photo.cover, photo.ortho)
-  const world = new World(terrain, level, crew, core)
+  const world = new World(terrain, level, crew, core, canvas)
   await world.load({ sky, far })
   const game = new Game(region, terrain, weather, world, challenge)
   game.weatherP = weatherP
